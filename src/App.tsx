@@ -1,0 +1,83 @@
+import { useState } from 'react';
+import { SharedDefs } from './components/CardSvg.tsx';
+import { ControlsPanel, KeyboardIcon, TourIcon } from './components/ControlsPanel.tsx';
+import Solver from './components/Solver.tsx';
+import { Tour, type TourStep } from './components/Tour.tsx';
+
+// localStorage can throw (private mode, blocked storage): treat that as "not seen" / "not saved".
+const read = (key: string) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const write = (key: string, value: string) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* ignore */
+  }
+};
+
+const TOUR: TourStep[] = [
+  { target: 'picker', title: 'Pick your cards', text: 'Tap every card you can see on your table. Tap again to remove it.' },
+  { target: 'status', title: 'Result', text: 'Shows at once whether a set exists among your cards, and how many.' },
+  { target: 'tray', title: 'Your cards', text: 'The cards you picked. Tap one to remove it.' },
+  { target: 'letters', title: 'Colour-blind mode', text: 'Adds an R, G or P letter to each card for its colour.' },
+];
+
+const CONTROLS: [string, string][] = [
+  ['Tap a card', 'Add or remove it from your cards.'],
+  ['Hover / focus a set', 'Highlights its three cards among the ones you picked.'],
+  ['Tab / Enter', 'Move between cards; Enter or Space picks one.'],
+  ['Clear all', 'Remove every picked card.'],
+];
+
+export default function App() {
+  const [letters, setLetters] = useState(() => read('set-letters') === '1');
+  const [showControls, setShowControls] = useState(false);
+  const [tour, setTour] = useState(() => !read('set-tour-seen'));
+
+  return (
+    <>
+      <header className="app-bar">
+        <h1>SET Solver</h1>
+        <div className="palette app-tools">
+          <button
+            type="button"
+            data-tour="letters"
+            aria-pressed={letters}
+            title="Show a colour letter on each card"
+            onClick={() => {
+              write('set-letters', letters ? '0' : '1');
+              setLetters(!letters);
+            }}
+          >
+            Aa
+          </button>
+          <button type="button" aria-label="Controls" aria-pressed={showControls} onClick={() => setShowControls(!showControls)}>
+            <KeyboardIcon />
+          </button>
+          <button type="button" aria-label="Tour" onClick={() => setTour(true)}>
+            <TourIcon />
+          </button>
+        </div>
+      </header>
+      <SharedDefs />
+      <main>
+        <Solver letters={letters} />
+      </main>
+      {showControls && <ControlsPanel items={CONTROLS} onClose={() => setShowControls(false)} />}
+      {tour && (
+        <Tour
+          steps={TOUR}
+          onClose={() => {
+            write('set-tour-seen', '1');
+            setTour(false);
+          }}
+        />
+      )}
+    </>
+  );
+}

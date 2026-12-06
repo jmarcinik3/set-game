@@ -1,0 +1,51 @@
+import { describe, type Card } from '../logic/set.ts';
+
+// Static art lives in src/assets/*.svg. Each file becomes a <symbol> (id "set-<file name>") and its own <defs> are
+// hoisted, so every id exists exactly once on the page (rendered by SharedDefs in App, never inside a card's <svg>).
+const FILES = import.meta.glob<string>('../assets/*.svg', { query: '?raw', import: 'default', eager: true });
+
+const SYMBOLS = Object.entries(FILES)
+  .map(([path, raw]) => {
+    const id = `set-${path.replace(/^.*\/|\.svg$/g, '')}`;
+    const defs = raw.match(/<defs>([\s\S]*?)<\/defs>/)?.[1] ?? '';
+    if (id === 'set-card-defs') return defs; // defs only, no symbol
+    const viewBox = raw.match(/viewBox="([^"]+)"/)![1];
+    const body = raw.replace(/<defs>[\s\S]*?<\/defs>/, '').replace(/^\s*<svg[^>]*>/, '').replace(/<\/svg>\s*$/, '');
+    return `<symbol id="${id}" viewBox="${viewBox}">${body}</symbol>`;
+  })
+  .join('');
+
+export function SharedDefs() {
+  return (
+    <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden>
+      <defs dangerouslySetInnerHTML={{ __html: SYMBOLS }} />
+    </svg>
+  );
+}
+
+const INK = ['#d6293e', '#12935a', '#6f3fd1'] as const; // red, green, purple
+const STRIPE = ['url(#set-stripe-red)', 'url(#set-stripe-green)', 'url(#set-stripe-purple)'] as const;
+const SHAPE = ['diamond', 'oval', 'squiggle'] as const;
+const LETTER = ['R', 'G', 'P'] as const;
+const ROWS = [[75], [57, 93], [39, 75, 111]] as const; // vertical centres of each shape, by count
+
+// One card: a 100 x 150 face with 1-3 shapes. `letters` adds a colour letter in the corners for colour-blind viewers.
+export function SetCard({ card, letters = false, width = 100 }: { card: Card; letters?: boolean; width?: number }) {
+  const [count, shape, shading, colour] = card;
+  const fill = shading === 0 ? INK[colour] : shading === 1 ? STRIPE[colour] : 'none';
+  return (
+    <svg viewBox="0 0 100 150" width={width} height={width * 1.5} role="img" aria-label={describe(card)}>
+      <rect x="1" y="1" width="98" height="148" rx="9" fill="#f7f6f1" stroke="#9a9ab0" />
+      {ROWS[count].map((cy) => (
+        <use key={cy} href={`#set-shape-${SHAPE[shape]}`} x="20" y={cy - 15} width="60" height="30" fill={fill} stroke={INK[colour]} strokeWidth="3" />
+      ))}
+      {letters && (
+        <g fontSize="13" fontWeight="700" fill={INK[colour]} fontFamily="system-ui, sans-serif">
+          <text x="7" y="17">{LETTER[colour]}</text>
+          <text x="93" y="143" textAnchor="end">{LETTER[colour]}</text>
+        </g>
+      )}
+    </svg>
+  );
+}
+
