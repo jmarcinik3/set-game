@@ -153,17 +153,14 @@ function solve(AtA: number[][], Atb: number[]): number[] {
   return M.map((r, i) => (Math.abs(r[i]) < 1e-9 ? 0 : r[n] / r[i]));
 }
 
-// Shapes of the card's brightness: none; quadratic (a light direction plus a vignette or a broad, soft shadow);
-// radial (a light direction plus one round spot of light or shade: its centre, size and strength fitted);
-// shadow (a light direction plus one straight shadow edge: its angle, position and blur fitted; a nearby object
-// gives a sharp edge, a farther one a soft edge); hybrid (the spot and the edge together).
-export type Gradient = 'none' | 'quadratic' | 'radial' | 'shadow' | 'hybrid';
-export const GRADIENTS: readonly Gradient[] = ['none', 'quadratic', 'radial', 'shadow', 'hybrid'];
+// The card's brightness: a light direction (linear), plus one round spot of light or shade (centre, size and
+// strength fitted) and one straight shadow edge (angle, position and blur fitted; a nearby object gives a sharp
+// edge, a farther one a soft edge).
 
 // Fitted shapes on top of the smooth terms. Coordinates: u across, v down, in card widths (v scaled 1.5 so a
 // spot is round on the card), centre 0. edge: a soft step, normal angle a, offset t, blur exp(lw); spot: a
 // Gaussian at (cx, cy), radius exp(ls). Each also has a linear strength (in the coefficients).
-export type Part = { kind: 'edge'; a: number; t: number; lw: number } | { kind: 'spot'; cx: number; cy: number; ls: number };
+type Part = { kind: 'edge'; a: number; t: number; lw: number } | { kind: 'spot'; cx: number; cy: number; ls: number };
 const UV = (x: number, y: number) => [x / CW - 0.5, (y / CH - 0.5) * 1.5];
 // value of a part at (u, v) and its derivatives by the part's 3 parameters
 function part(p: Part, u: number, v: number): [number, number, number, number] {
@@ -179,11 +176,8 @@ const setPart = (p: Part, q: number[]): Part => (p.kind === 'edge'
   ? { kind: 'edge', a: p.a + q[0], t: clamp(p.t + q[1], -1.2, 1.2), lw: clamp(p.lw + q[2], Math.log(0.008), Math.log(0.4)) }
   : { kind: 'spot', cx: clamp(p.cx + q[0], -1, 1), cy: clamp(p.cy + q[1], -1.5, 1.5), ls: clamp(p.ls + q[2], Math.log(0.05), Math.log(1.5)) });
 
-function smooth(kind: Gradient, x: number, y: number): number[] {
-  const u = x / CW - 0.5, v = y / CH - 0.5;
-  return kind === 'none' ? [1] : kind === 'quadratic' ? [1, u, v, u * u, u * v, v * v] : [1, u, v];
-}
-const PARTS: Record<Gradient, Part['kind'][]> = { none: [], quadratic: [], radial: ['spot'], shadow: ['edge'], hybrid: ['spot', 'edge'] };
+const smooth = (x: number, y: number) => [1, x / CW - 0.5, y / CH - 0.5];
+const PARTS: Part['kind'][] = ['spot', 'edge'];
 
 type Pt3 = { b: number; t: number[]; uv: number[] };
 // the model at one point: smooth terms then each part's value, times the coefficients
@@ -264,29 +258,27 @@ function fitParts(pts: Pt3[], c0: number[], kinds: Part['kind'][]): Part[] {
   return parts;
 }
 
-// per-pixel smooth terms of each kind, computed once (they depend only on the position)
-const SMOOTH = new Map<Gradient, Float64Array>();
-function smoothTable(kind: Gradient): Float64Array {
-  let t = SMOOTH.get(kind);
-  if (!t) {
-    const ns = smooth(kind, 0, 0).length;
-    t = new Float64Array(CW * CH * ns);
-    for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) t.set(smooth(kind, x, y), (y * CW + x) * ns);
-    SMOOTH.set(kind, t);
+// per-pixel smooth terms, computed once (they depend only on the position)
+let SMOOTH: Float64Array | null = null;
+function smoothTable(): Float64Array {
+  if (!SMOOTH) {
+    const ns = smooth(0, 0).length;
+    SMOOTH = new Float64Array(CW * CH * ns);
+    for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) SMOOTH.set(smooth(x, y), (y * CW + x) * ns);
   }
-  return t;
+  return SMOOTH;
 }
 
-// Brightness of the bare card across a canonical card (see warp), as `kind` (see Gradient), fitted to the paper
+// Brightness of the bare card across a canonical card (see warp), as above, fitted to the paper
 // only. Ink is dropped by refitting to the pixels no darker than 0.9x the fit, 4 times; the parts are fitted once
 // (after 2 refits, on every 6th pixel) and only their strengths refitted after. Returns per-pixel white
-// (luminance), the paper mask and the fitted parts.
-export function whiteField(card: Img, kind: Gradient = 'hybrid'): { white: Float32Array; paper: Uint8Array; parts: Part[] } {
+// (luminance) and the paper mask.
+function whiteField(card: Img): { white: Float32Array; paper: Uint8Array } {
   const N = CW * CH, lum = new Float32Array(N), paper = new Uint8Array(N);
   for (let i = 0; i < N; i++) lum[i] = (card.data[i * 4] + card.data[i * 4 + 1] + card.data[i * 4 + 2]) / 3;
   const M = 4; // skip the edge: the rounded corners and the table show there
   for (let y = M; y < CH - M; y++) for (let x = M; x < CW - M; x++) paper[y * CW + x] = 1;
-  const T = smoothTable(kind), ns = T.length / N;
+  const T = smoothTable(), ns = T.length / N;
   // the basis at each pixel: smooth terms then the parts' values; rebuilt only when the parts change
   let parts: Part[] = [], nb = ns, B = T;
   const rebuild = () => {
@@ -317,13 +309,13 @@ export function whiteField(card: Img, kind: Gradient = 'hybrid'): { white: Float
     return solve(AtA, Atb);
   };
   for (let it = 0; it < 5; it++) {
-    if (it === 2 && PARTS[kind].length && c.length) {
+    if (it === 2 && c.length) {
       const pts: Pt3[] = [];
       for (let y = M; y < CH - M; y += 6) for (let x = M; x < CW - M; x += 6) {
         const i = y * CW + x;
         if (paper[i]) pts.push({ b: lum[i], t: [...T.subarray(i * ns, i * ns + ns)], uv: UV(x, y) });
       }
-      if (pts.length >= 20) { parts = fitParts(pts, c, PARTS[kind]); rebuild(); }
+      if (pts.length >= 20) { parts = fitParts(pts, c, PARTS); rebuild(); }
     }
     const f = fit();
     if (!f) break;
@@ -336,13 +328,13 @@ export function whiteField(card: Img, kind: Gradient = 'hybrid'): { white: Float
   }
   const white = new Float32Array(N);
   for (let i = 0; i < N; i++) white[i] = c.length ? Math.max(1, value(i)) : lum[i];
-  return { white, paper, parts };
+  return { white, paper };
 }
 
 // The card with its brightness gradient removed: each pixel divided by the fitted white, scaled back to the
 // paper's median white so the colour cast and overall level stay for features().
-export function flatten(card: Img, kind: Gradient = 'hybrid'): Img {
-  const { white, paper } = whiteField(card, kind);
+function flatten(card: Img): Img {
+  const { white, paper } = whiteField(card);
   const w = [...white].filter((_, i) => paper[i]);
   const ref = w.length ? median(w) : 255, data = new Uint8ClampedArray(card.data);
   for (let i = 0; i < CW * CH; i++) for (let k = 0; k < 3; k++) data[i * 4 + k] = (card.data[i * 4 + k] * ref) / white[i];
