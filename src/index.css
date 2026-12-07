@@ -282,7 +282,7 @@ html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card
 .theme-icon { width: 18px; height: 18px; display: block; }
 
 /* drag-select, photo outlines (tap to correct) and hover card */
-.picker.paint { touch-action: none; user-select: none; }
+.picker.paint { user-select: none; }
 .shot svg.edit { cursor: crosshair; } /* tap outside the outlines: find a missed card */
 .shot svg.edit polygon { fill: transparent; cursor: pointer; }
 .shot polygon { fill: transparent; pointer-events: all; }

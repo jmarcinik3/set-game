@@ -86,8 +86,10 @@ export default function Solver({ letters }: { letters: boolean }) {
     return () => removeEventListener('keydown', onKey);
   }, []);
 
-  // Drag to select: the first card sets the direction (pick or unpick), every card crossed follows it. While dragging
-  // the grid keeps the cards hidden at the start, so cards do not shift under the pointer.
+  // Drag to select (mouse only; touch and pen tap, so the grid still scrolls on phones): the first card sets the
+  // direction (pick or unpick), every card crossed follows it. While dragging the grid keeps the cards hidden at the
+  // start, so cards do not shift under the pointer.
+  const tapped = useRef(false);
   const paint = useRef<{ to: boolean; set: Set<number>; start: ReadonlySet<number> } | null>(null);
   const [frozen, setFrozen] = useState<ReadonlySet<number> | null>(null);
   const hidden = frozen ?? picked;
@@ -110,8 +112,9 @@ export default function Solver({ letters }: { letters: boolean }) {
   };
   const paintHandlers = {
     onPointerDown: (e: PointerEvent) => {
+      tapped.current = e.pointerType !== 'mouse';
       const id = cardUnder(e);
-      if (id === null || e.button !== 0) return;
+      if (tapped.current || id === null || e.button !== 0) return;
       paint.current = { to: !picked.has(id), set: new Set(picked), start: picked };
       setFrozen(picked);
       paintAt(id);
@@ -162,7 +165,7 @@ export default function Solver({ letters }: { letters: boolean }) {
       aria-pressed={picked.has(id)}
       title={describe(DECK[id])}
       onClick={(e) => {
-        if (e.detail === 0) toggle(id); // keyboard; pointer clicks are handled by dragging
+        if (e.detail === 0 || tapped.current) toggle(id); // keyboard or tap; mouse clicks are handled by dragging
       }}
     >
       <SetCard card={DECK[id]} letters={letters} />
