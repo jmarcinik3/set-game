@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { scene, type SceneOpts } from './fixtures/scene.ts';
-import { classify, confidence, detectCards, features, findCards, warp } from './photo.ts';
+import { classify, confidence, detectCards, features, warp } from './photo.ts';
+import { outlines } from './outline.ts';
 import { ATTRS, DECK } from './set.ts';
 import type { Pt } from './geom.ts';
 
@@ -31,7 +32,7 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
   it('finds every card (segmentation)', () => {
     for (const o of SCENES) {
       const { img, truth } = scene(o);
-      expect(findCards(img).length, `seed ${o.seed}`).toBe(truth.length);
+      expect(outlines(img).length, `seed ${o.seed}`).toBe(truth.length);
     }
   });
 
@@ -66,15 +67,15 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
 
   it('warp + features of a single card are stable', () => {
     const { img, truth } = scene({ seed: 5, cards: [[2, 2, 1, 2]], width: 300, height: 300 });
-    const f = features(warp(img, findCards(img)[0]))!;
+    const f = features(warp(img, outlines(img)[0]))!;
     expect(classify(f)).toEqual(truth[0].card);
   });
 
   it('confidence drops near a threshold, for an unclear layout fit and for unequal symbols', () => {
-    const clean = { count: 2, shape: [0.95, 0.6, 0.55] as [number, number, number], interior: 1, hue: 155, heights: [30, 30], margin: 20, cost: 2 };
+    const clean = { count: 2, shape: [0.95, 0.6, 0.55] as [number, number, number], shading: [1, 0, 0] as [number, number, number], colour: [0, 1, 0] as [number, number, number], heights: [30, 30], margin: 20, cost: 2 };
     for (const c of confidence(clean)) expect(c).toBeGreaterThan(0.99);
     expect(confidence({ ...clean, shape: [0.8, 0.8, 0.5] })[1]).toBeCloseTo(0.5);
-    expect(confidence({ ...clean, hue: 310 })[3]).toBeLessThan(0.8);
+    expect(confidence({ ...clean, colour: [0.5, 0.49, 0.01] })[3]).toBeLessThan(0.8);
     expect(confidence({ ...clean, margin: 0 })[0]).toBeLessThan(0.2);
     expect(confidence({ ...clean, cost: 20 })[0]).toBeLessThan(0.05);
     expect(confidence({ ...clean, heights: [30, 18] })[0]).toBeLessThan(0.01);

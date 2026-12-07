@@ -22,6 +22,7 @@ const write = (key: string, value: string) => {
 
 const TOUR: TourStep[] = [
   { target: 'picker', title: 'Pick your cards', text: 'Tap every card you can see on your table. Tap again to remove it.' },
+  { target: 'photo', title: 'Read a photo', text: 'Upload or take a photo of your table; it is read on this device. The tour loads an example photo: tap an outline to check or fix a card.' },
   { target: 'status', title: 'Result', text: 'Shows at once whether a set exists among your cards, and how many.' },
   { target: 'tray', title: 'Your cards', text: 'The cards you picked. Tap one to remove it.' },
   { target: 'letters', title: 'Colour-blind mode', text: 'Adds an R, G or P letter to each card for its colour.' },
@@ -42,6 +43,10 @@ export default function App() {
     const t = read('set-theme');
     return t === 'light' || t === 'dark' ? t : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
   });
+  // Show the example photo while the tour runs. Child effects run first, so PhotoPicker is already listening.
+  useEffect(() => {
+    if (tour) dispatchEvent(new Event('set-example'));
+  }, [tour]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);

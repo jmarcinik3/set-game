@@ -2,8 +2,9 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { matches, parse, serialize } from '../logic/filter.ts';
 import { ATTRS, cardId, DECK, describe, findSets, VALUES, type Card } from '../logic/set.ts';
 import { SetCard } from './CardSvg.tsx';
-import PhotoPicker from './PhotoPicker.tsx';
+import PhotoPicker, { type Shot } from './PhotoPicker.tsx';
 import { FilterRows, MergedIcon } from './Selection.tsx';
+import { SetsView } from './SetsView.tsx';
 
 // Picker order: shape, number (rows), colour, shading (columns). The filter rows list colour, number, shape,
 // shading: roughly the order the attributes are noticed.
@@ -17,9 +18,11 @@ const narrowQuery = '(max-width: 600px)';
 // Pick the cards you can see; the solver lists every set among them.
 export default function Solver({ letters }: { letters: boolean }) {
   const [picked, setPickedRaw] = useState<ReadonlySet<number>>(new Set()); // deck ids
-  const [past, setPast] = useState<ReadonlySet<number>[]>([]);
-  const [future, setFuture] = useState<ReadonlySet<number>[]>([]);
-  const [hover, setHover] = useState<number | null>(null); // index into `sets`
+  const [shot, setShot] = useState<Shot | null>(null); // the photo panel; undo steps carry it with the picks
+  type Snap = { picked: ReadonlySet<number>; shot: Shot | null };
+  const [past, setPast] = useState<Snap[]>([]);
+  const [future, setFuture] = useState<Snap[]>([]);
+  const [hover, setHover] = useState<readonly number[] | null>(null); // the shown cards of the hovered set (indices into `ids`)
   const [query, setQuery] = useState('');
   // Small widths: three cards per row, rows split by the first three attributes.
   const [narrow, setNarrow] = useState(() => matchMedia(narrowQuery).matches);
@@ -32,13 +35,14 @@ export default function Solver({ letters }: { letters: boolean }) {
 
   const ids = [...picked].sort((a, b) => a - b);
   const sets = findSets(ids.map((id) => DECK[id]));
-  const lit: number[] = hover !== null && sets[hover] ? sets[hover].map((i) => ids[i]) : [];
+  const lit: number[] = hover ? hover.map((i) => ids[i]) : [];
 
   // Every change to the picks goes through here so undo can step back.
-  const commit = (next: ReadonlySet<number>, from: ReadonlySet<number> = picked) => {
-    setPast((p) => [...p.slice(-99), from]);
+  const commit = (next: ReadonlySet<number>, from: ReadonlySet<number> = picked, nextShot: Shot | null = shot) => {
+    setPast((p) => [...p.slice(-99), { picked: from, shot }]);
     setFuture([]);
     setPickedRaw(next);
+    setShot(nextShot);
     setHover(null);
   };
   const toggle = (id: number) => {
@@ -48,15 +52,17 @@ export default function Solver({ letters }: { letters: boolean }) {
   };
   const undo = () => {
     if (!past.length) return;
-    setFuture((f) => [picked, ...f]);
-    setPickedRaw(past[past.length - 1]);
+    setFuture((f) => [{ picked, shot }, ...f]);
+    setPickedRaw(past[past.length - 1].picked);
+    setShot(past[past.length - 1].shot);
     setPast(past.slice(0, -1));
     setHover(null);
   };
   const redo = () => {
     if (!future.length) return;
-    setPast((p) => [...p, picked]);
-    setPickedRaw(future[0]);
+    setPast((p) => [...p, { picked, shot }]);
+    setPickedRaw(future[0].picked);
+    setShot(future[0].shot);
     setFuture(future.slice(1));
     setHover(null);
   };
@@ -132,15 +138,18 @@ export default function Solver({ letters }: { letters: boolean }) {
     .filter((id) => matches(DECK[id], parsed, false, pickCards)) // grid layout; picked cards show as empty slots
     .sort((a, b) => sortKey(a) - sortKey(b));
 
+  const among = <small>among {ids.length} cards</small>;
   const status =
     ids.length < 3 ? (
-      <span>Pick at least 3 cards.</span>
+      <span>Pick at least 3 cards</span>
     ) : sets.length ? (
-      <span className="ok">
-        {sets.length} {sets.length === 1 ? 'set' : 'sets'} found
-      </span>
+      <>
+        <span className="ok">{`${sets.length} ${sets.length === 1 ? 'set' : 'sets'}`}</span> {among}
+      </>
     ) : (
-      <span className="error">No set among these {ids.length} cards</span>
+      <>
+        <span className="error">No set</span> {among}
+      </>
     );
 
   const cardBtn = (id: number, brk = false) => (
@@ -212,11 +221,12 @@ export default function Solver({ letters }: { letters: boolean }) {
             </span>
           ))}
         {rowsLeft.map((r) => {
-          const rv = split(rowAttrs, r);
+          // row icons also show the pinned values (e.g. only squiggle): every card in the row has them
+          const ra = [...rowAttrs, ...fixed.map(([f]) => f)], rv = [...split(rowAttrs, r), ...fixed.map(([, v]) => v)];
           return [
             showRows && (
-              <span key={`r${r}`} role="img" className="head row" style={{ gridColumnStart: 1 }} aria-label={names(rowAttrs, rv)}>
-                <MergedIcon attrs={rowAttrs} vals={rv} />
+              <span key={`r${r}`} role="img" className="head row" style={{ gridColumnStart: 1 }} aria-label={names(ra, rv)}>
+                <MergedIcon attrs={ra} vals={rv} />
               </span>
             ),
             ...colsLeft.map((j, k) => {
@@ -274,76 +284,59 @@ export default function Solver({ letters }: { letters: boolean }) {
         {picker()}
       </section>
 
-      <aside className="panel" aria-label="Your cards">
-        <h2 data-tour="status">Result</h2>
-        <p className="status" role="status">
-          {status}
-        </p>
-        <div className="palette">
-          <button type="button" onClick={() => commit(new Set())} disabled={!ids.length} data-tour="clear">
-            Clear all
-          </button>
-          <button type="button" onClick={undo} disabled={!past.length} aria-keyshortcuts="Control+Z">
-            Undo
-          </button>
-          <button type="button" onClick={redo} disabled={!future.length} aria-keyshortcuts="Control+Y">
-            Redo
-          </button>
+      <aside className="panel" aria-label="Result">
+        <div className="panel-head">
+          <h2 className="status" role="status" data-tour="status">
+            {status}
+          </h2>
+          <div className="iconbar" role="toolbar" aria-label="Edit your cards">
+            <button type="button" onClick={undo} disabled={!past.length} aria-label="Undo" title="Undo (Ctrl+Z)" aria-keyshortcuts="Control+Z">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5M4 12h11a5 5 0 0 1 0 10h-2" /></svg>
+            </button>
+            <button type="button" onClick={redo} disabled={!future.length} aria-label="Redo" title="Redo (Ctrl+Y)" aria-keyshortcuts="Control+Y">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 7 5 5-5 5m5-5H9a5 5 0 0 0 0 10h2" /></svg>
+            </button>
+            <button type="button" onClick={() => commit(new Set(), picked, null)} disabled={!ids.length && !shot} aria-label="Clear all" title="Clear all" data-tour="clear">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+            </button>
+          </div>
         </div>
 
         <PhotoPicker
-          onCards={(found) => commit(new Set(found))}
-          onFix={(from, to) => {
+          shot={shot}
+          onCards={(found, s) => commit(new Set(found), picked, s)}
+          onShot={(s) => commit(picked, picked, s)}
+          onFix={(from, to, s) => {
             const next = new Set(picked);
             if (from !== null) next.delete(from);
             next.add(to);
-            commit(next);
+            commit(next, picked, s);
           }}
+          lit={lit}
+          count={ids.length}
+          tray={
+            <div className="tray" data-tour="tray">
+              {ids.length ? (
+                ids.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`pick${lit.includes(id) ? ' hl' : ''}`}
+                    aria-label={`Remove ${describe(DECK[id])}`}
+                    title="Click to remove"
+                    onClick={() => toggle(id)}
+                  >
+                    <SetCard card={DECK[id]} letters={letters} small />
+                  </button>
+                ))
+              ) : (
+                <p className="hint">Tap cards on the left to add them.</p>
+              )}
+            </div>
+          }
         />
 
-        <h2 className="gap">Your cards ({ids.length})</h2>
-        <div className="tray" data-tour="tray">
-          {ids.length ? (
-            ids.map((id) => (
-              <button
-                key={id}
-                type="button"
-                className={`pick${lit.includes(id) ? ' hl' : ''}`}
-                aria-label={`Remove ${describe(DECK[id])}`}
-                title="Click to remove"
-                onClick={() => toggle(id)}
-              >
-                <SetCard card={DECK[id]} letters={letters} />
-              </button>
-            ))
-          ) : (
-            <p className="hint">Tap cards on the left to add them.</p>
-          )}
-        </div>
-
-        {sets.length > 0 && (
-          <div data-tour="sets">
-            <h2 className="gap">Sets</h2>
-            <ol className="sets">
-              {sets.map((s, n) => (
-                <li key={s.join()}>
-                  <button
-                    type="button"
-                    aria-label={s.map((i) => describe(DECK[ids[i]])).join(', ')}
-                    onMouseEnter={() => setHover(n)}
-                    onMouseLeave={() => setHover(null)}
-                    onFocus={() => setHover(n)}
-                    onBlur={() => setHover(null)}
-                  >
-                    {s.map((i) => (
-                      <SetCard key={i} card={DECK[ids[i]]} letters={letters} />
-                    ))}
-                  </button>
-                </li>
-              ))}
-            </ol>
-          </div>
-        )}
+        <SetsView key={ids.join()} sets={sets} ids={ids} letters={letters} onHover={setHover} />
       </aside>
     </div>
   );

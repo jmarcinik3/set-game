@@ -99,13 +99,6 @@ h2 {
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
-.stats {
-  margin: 12px 0;
-  color: var(--muted);
-}
-.stats b {
-  color: var(--text);
-}
 .msg {
   min-height: 1.4em;
   margin: 8px 0;
@@ -119,13 +112,6 @@ h2 {
 .warn {
   color: var(--hl);
 }
-.pill {
-  display: inline-block;
-  padding: 2px 10px;
-  border: 1px solid currentColor;
-  border-radius: 999px;
-  font-size: 13px;
-}
 
 /* Solver: picker left, result panel right on wide screens; panel first on phones */
 .solver {
@@ -138,6 +124,7 @@ h2 {
   display: grid;
   grid-template-columns: repeat(9, minmax(0, 1fr));
   gap: 6px;
+  margin-inline: -5px; /* card art flush with the panels: cancels the picks' 3px padding + 2px border */
 }
 .pick {
   margin: 0;
@@ -310,7 +297,7 @@ html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card
 
 /* picker grid with icon headers (row icons in the 48px first column, column icons on top) */
 .grid9 .head { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 4px; padding: 2px; color: var(--muted); }
-.grid9 .head.row { justify-content: flex-end; }
+.grid9 .head.row { justify-content: flex-start; padding-left: 5px; } /* icons flush with the panels */
 .grid9 .sticky { position: sticky; top: 0; z-index: 2; background: var(--bg); }
 .grid9 .corner.flip { display: grid; justify-items: end; align-items: center; padding-right: 5px; z-index: 3; color: var(--muted); cursor: help; }
 .grid9 .corner.flip[data-tip]:hover::after, .grid9 .corner.flip[data-tip]:focus-visible::after {
@@ -344,3 +331,84 @@ html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card
 .conf div { display: flex; justify-content: space-between; gap: 4px; }
 .conf dt { color: var(--muted); }
 .conf dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+/* sleeker results panel */
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.panel-head .status { margin: 0; font-size: 26px; line-height: 1.2; }
+.panel-head .status small { font-size: 14px; font-weight: 400; color: var(--muted); }
+.iconbar { display: flex; gap: 2px; }
+.iconbar button { display: grid; place-items: center; width: 34px; height: 34px; margin: 0; padding: 0; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--text); cursor: pointer; }
+.iconbar button:hover:not(:disabled) { border-color: var(--line); background: var(--control); }
+.iconbar button:disabled { opacity: 0.35; cursor: default; }
+.iconbar svg, .drop-icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.dropzone { display: grid; justify-items: center; gap: 8px; padding: 28px 16px; border: 2px dashed var(--line); border-radius: 12px; text-align: center; }
+.dropzone.over { border-color: var(--accent); background: var(--sel-bg); }
+.dropzone p { margin: 0; font-weight: 600; }
+.dropzone .drop-icon { width: 40px; height: 40px; color: var(--muted); }
+.view-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.photo-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: 13px; color: var(--muted); }
+.chip-btn { margin: 0; padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--control); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.chip-btn.warn { border-color: var(--conf-med); color: var(--conf-med); }
+.shot polygon.unsure { stroke: var(--conf-med); }
+.shot polygon.lit { stroke: var(--hl); stroke-width: 7; }
+
+/* sets visibility options */
+.sets-head { display: flex; align-items: center; gap: 8px; }
+.sets-head h2 { margin: 0; }
+.sets-head + .sets { margin-top: 8px; }
+.icon-toggle { display: grid; place-items: center; width: 32px; height: 32px; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--muted); cursor: pointer; }
+.icon-toggle[aria-pressed='true'] { color: var(--accent); border-color: var(--accent); }
+.icon-toggle svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.card-q { display: grid; place-items: center; width: 56px; flex: none; aspect-ratio: 2 / 3; border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); font-weight: 700; }
+.shot polygon.checked { stroke: var(--conf-hi); stroke-width: 5; }
+
+.sets-tools { display: flex; gap: 6px; margin-left: auto; }
+.icon-toggle:disabled { opacity: 0.35; cursor: default; }
+.sets-head { flex-wrap: wrap; }
+
+/* tap a card to reveal it */
+.sets .set-row { display: flex; gap: 4px; padding: 6px; border: 1px solid GrayText; border-radius: 6px; background: var(--control); }
+.sets .set-row:focus-visible { border-color: var(--hl); }
+.sets .set-row button.card-q { display: grid; width: 56px; margin: 0; padding: 0; border: 1px dashed var(--line); border-radius: 6px; background: none; font: inherit; font-weight: 700; color: var(--muted); cursor: pointer; }
+.sets .set-row button.card-q:hover, .sets .set-row button.card-q:focus-visible { border-color: var(--hl); border-style: solid; color: var(--accent); }
+
+/* pack sets side by side when they fit */
+.sets:has(.set-row) { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 24px; }
+.fix-crop { height: auto; border-radius: 4px; box-shadow: 0 0 0 1px var(--line); }
+/* set cards at the size of the 81-card grid cards (68 px at the current window, cards flush with the panels) */
+.sets li svg, .card-q, .sets .set-row button.card-q { width: 68px; }
+
+/* outline colours (Confidence) and how a lit set stands out (other outlines and cards fade). Page colours plus neutrals only; `--ol-*` per state, later states win. */
+.shot { --ol-white: #fff; --ol-halo: #000; }
+:root[data-theme='light'] .shot { --ol-white: #000; --ol-halo: #fff; } /* "white/black": the page text's contrast side */
+:root .shot { --ol-ok: var(--conf-hi); --ol-unsure: var(--conf-med); --ol-bad: var(--conf-lo); --ol-checked: var(--conf-hi); --ol-fixed: var(--conf-hi); --ol-hover: var(--text); --ol-edit: var(--text); --ol-lit: var(--ol-white); }
+.shot svg polygon.ok { stroke: var(--ol-ok); }
+.shot svg polygon.bad { stroke: var(--ol-bad); }
+.shot svg polygon.unsure { stroke: var(--ol-unsure); }
+.shot svg polygon.checked { stroke: var(--ol-checked); stroke-width: 5; }
+.shot svg polygon.fixed { stroke: var(--ol-fixed); stroke-width: 5; }
+.shot svg polygon:hover { stroke: var(--ol-hover); }
+.shot svg polygon.editing { stroke: var(--ol-edit); stroke-width: 6; }
+.shot svg polygon.lit { stroke: var(--ol-lit); stroke-width: 7; }
+.shot svg:has(.lit) polygon:not(.lit) { stroke-opacity: 0.3; }
+.shot svg polygon.lit { filter: drop-shadow(0 0 3px var(--ol-halo)); }
+.shot svg:has(.lit) polygon:not(.lit) { fill: var(--bg); fill-opacity: 0.7; }
+
+/* previous / next card in the correction panel */
+.fix-pager { display: flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
+.fix-pager button { min-width: 28px; height: 28px; margin: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--control); color: var(--text); font: inherit; cursor: pointer; }
+.fix-pager button:disabled { opacity: 0.5; cursor: default; }
+.fix-pager.head { order: -1; }
+.fix-pager.head + h3 { flex: 1; }
+.fix-pager span { text-align: center; font-variant-numeric: tabular-nums; } /* the arrows stay put as the number grows */
+.fix-panel .conf-cell { min-width: 7ch; text-align: left; } /* as wide as "Medium": the buttons stay put, ratings line up on the left */
+.fix-panel { --focus: var(--accent); } /* focus ring in the accent purple, not the red */
+/* thin black edge outside every outline (see the mask in PhotoPicker): 1px wider on each side, per outline width */
+.shot svg polygon { --sw: 4px; }
+.shot svg polygon:is(.checked, .fixed) { --sw: 5px; }
+.shot svg polygon.editing { --sw: 6px; }
+.shot svg polygon.lit { --sw: 7px; }
+.shot svg .edge { pointer-events: none; }
+.shot svg .edge polygon { stroke: #000 !important; stroke-width: calc(var(--sw) + 2px) !important; fill: none !important; filter: none !important; }
+
+/* card navigation options (floating button) */

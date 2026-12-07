@@ -111,24 +111,3 @@ function template(poly: Pt[]): Uint8Array[] {
 let cache: Uint8Array[][] | null = null;
 export const templates = () => (cache ??= OUTLINES.map(template));
 
-// Score per shape, 0..1: agreement of a TW x TH mask with that shape's template, counted only on the pixels where
-// the three templates disagree (most of a symbol's box is inside every shape and says nothing). Each mirror
-// image is tried with all three templates flipped alike; the best flip counts.
-export function shapeScores(m: Uint8Array): [number, number, number] {
-  const ts = templates();
-  const best: [number, number, number] = [0, 0, 0];
-  for (let f = 0; f < 4; f++) {
-    const hit = [0, 0, 0];
-    let n = 0;
-    for (let i = 0; i < m.length; i++) {
-      const a = ts[0][f][i], b = ts[1][f][i], c = ts[2][f][i];
-      if (a === b && b === c) continue;
-      n++;
-      if (a === m[i]) hit[0]++;
-      if (b === m[i]) hit[1]++;
-      if (c === m[i]) hit[2]++;
-    }
-    for (let k = 0; k < 3; k++) best[k] = Math.max(best[k], n ? hit[k] / n : 0);
-  }
-  return best;
-}
