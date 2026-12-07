@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { SharedDefs } from './components/CardSvg.tsx';
 import { ControlsPanel, KeyboardIcon, TourIcon } from './components/ControlsPanel.tsx';
 import Solver from './components/Solver.tsx';
@@ -38,6 +38,14 @@ export default function App() {
   const [letters, setLetters] = useState(() => read('set-letters') === '1');
   const [showControls, setShowControls] = useState(false);
   const [tour, setTour] = useState(() => !read('set-tour-seen'));
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    const t = read('set-theme');
+    return t === 'light' || t === 'dark' ? t : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  });
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+  const next = theme === 'dark' ? 'light' : 'dark';
 
   return (
     <>
@@ -61,6 +69,27 @@ export default function App() {
           </button>
           <button type="button" aria-label="Tour" onClick={() => setTour(true)}>
             <TourIcon />
+          </button>
+          <button
+            type="button"
+            aria-label={`Switch to ${next} mode`}
+            title={`Switch to ${next} mode`}
+            onClick={() => {
+              write('set-theme', next);
+              setTheme(next);
+            }}
+          >
+            {/* icon of the mode a click switches to: moon in light mode, sun in dark mode */}
+            <svg className="theme-icon" viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              {next === 'dark' ? (
+                <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+              ) : (
+                <>
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+                </>
+              )}
+            </svg>
           </button>
         </div>
       </header>

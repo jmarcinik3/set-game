@@ -23,7 +23,7 @@ export function SharedDefs() {
   );
 }
 
-const INK = ['#d6293e', '#12935a', '#6f3fd1'] as const; // red, green, purple
+export const INK = ['#d6293e', '#12935a', '#6f3fd1'] as const; // red, green, purple
 const STRIPE = ['url(#set-stripe-red)', 'url(#set-stripe-green)', 'url(#set-stripe-purple)'] as const;
 const SHAPE = ['diamond', 'oval', 'squiggle'] as const;
 const LETTER = ['R', 'G', 'P'] as const;

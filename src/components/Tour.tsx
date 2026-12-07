@@ -77,7 +77,7 @@ export function Tour({ steps, onClose }: { steps: TourStep[]; onClose: () => voi
           box
             ? {
                 position: 'absolute', zIndex: 50, transition: move, left: box.left - pad, top: box.top - pad, width: box.width + 2 * pad, height: box.height + 2 * pad,
-                borderRadius: 10, boxShadow: '0 0 0 9999px rgba(0,0,0,0.62)', outline: '2px solid #5aff9a', pointerEvents: 'none',
+                borderRadius: 10, boxShadow: '0 0 0 9999px rgba(0,0,0,0.62)', outline: '2px solid var(--accent)', pointerEvents: 'none',
               }
             : { position: 'fixed', zIndex: 50, inset: 0, background: 'rgba(0,0,0,0.62)' }
         }

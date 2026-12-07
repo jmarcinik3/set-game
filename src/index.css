@@ -1,12 +1,24 @@
 :root {
   color-scheme: dark;
   font-family: system-ui, sans-serif;
+  /* Card stock night (dark) and Card stock (light, below): cream card, the SET inks */
+  --bg: #1b1824; --surface: #23202d; --control: #2b2736; --line: #4a4458; --text: #efeadb; --muted: #b3ab9a;
+  --accent: #b49aff; --focus: #ff8a96; --sel-bg: #2f2748; --hl: #e0b84a; --hl-bg: #3a3016; --shadow: #000a; --error: #ff7a85;
+  --seg-line: rgba(239, 234, 219, 0.22); --seg-on: #3a2f5c; --seg-on-text: #e2d7ff; --seg-off-text: #b3ab9a;
+  --conf-hi: #6fd49b; --conf-med: #e0b84a; --conf-lo: #ff8a8a;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #efeadb; --surface: #fbf9f2; --control: #f3efe2; --line: #d3ccb6; --text: #2a2433; --muted: #6d6556;
+  --accent: #6f3fd1; --focus: #d6293e; --sel-bg: #e9e0fb; --hl: #b88a00; --hl-bg: #fff1c2; --shadow: #0003; --error: #c62f3e;
+  --seg-line: rgba(0, 0, 0, 0.2); --seg-on: #e9e0fb; --seg-on-text: #4b2aa8; --seg-off-text: #5e5848;
+  --conf-hi: #128a48; --conf-med: #a16207; --conf-lo: #c62828;
 }
 
 body {
   margin: 0;
-  background: #070816;
-  color: #d8dcff;
+  background: var(--bg);
+  color: var(--text);
 }
 
 main {
@@ -22,7 +34,7 @@ button {
 }
 
 :focus-visible {
-  outline: 2px solid #b9a4ff;
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -32,13 +44,13 @@ button {
   align-items: center;
   gap: 24px;
   padding: 8px 16px;
-  border-bottom: 1px solid #334;
-  background: #08091a;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
 }
 .app-bar h1 {
   margin: 0;
   font-size: 22px;
-  color: #5aff9a;
+  color: var(--accent);
 }
 
 /* app-bar: nav on the left, page tools pushed to the right */
@@ -64,48 +76,48 @@ button {
   gap: 6px;
   border: 1px solid GrayText;
   border-radius: 6px;
-  background: #0c0b26;
-  color: #d8dcff;
+  background: var(--control);
+  color: var(--text);
   cursor: pointer;
 }
 .palette button:hover:not(:disabled) {
-  border-color: #b9a4ff;
+  border-color: var(--focus);
 }
 .palette button:disabled {
   opacity: 0.45;
   cursor: default;
 }
 .palette button[aria-pressed='true'] {
-  outline: 2px solid #5aff9a;
+  outline: 2px solid var(--accent);
 }
 
 h2 {
   margin: 0 0 8px;
   font-size: 15px;
   font-weight: 600;
-  color: #aab;
+  color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
 .stats {
   margin: 12px 0;
-  color: #aab;
+  color: var(--muted);
 }
 .stats b {
-  color: #d8dcff;
+  color: var(--text);
 }
 .msg {
   min-height: 1.4em;
   margin: 8px 0;
 }
 .ok {
-  color: #5aff9a;
+  color: var(--accent);
 }
 .error {
-  color: #ff7a85;
+  color: var(--error);
 }
 .warn {
-  color: #f2c94c;
+  color: var(--hl);
 }
 .pill {
   display: inline-block;
@@ -141,15 +153,15 @@ h2 {
   height: auto;
 }
 .pick:hover {
-  border-color: #b9a4ff;
+  border-color: var(--focus);
 }
 .pick.sel {
-  border-color: #5aff9a;
-  background: #10261a;
+  border-color: var(--accent);
+  background: var(--sel-bg);
 }
 .pick.hl {
-  border-color: #f2c94c;
-  background: #2b2610;
+  border-color: var(--hl);
+  background: var(--hl-bg);
 }
 .panel {
   position: sticky;
@@ -157,9 +169,9 @@ h2 {
   max-height: calc(100vh - 16px);
   overflow: auto;
   padding: 12px 14px;
-  border: 1px solid #334;
+  border: 1px solid var(--line);
   border-radius: 10px;
-  background: #08091a;
+  background: var(--surface);
 }
 .status {
   margin: 0 0 12px;
@@ -177,7 +189,7 @@ h2 {
 .hint {
   grid-column: 1 / -1;
   margin: 0;
-  color: #aab;
+  color: var(--muted);
 }
 .sets {
   margin: 0;
@@ -194,12 +206,12 @@ h2 {
   padding: 6px;
   border: 1px solid GrayText;
   border-radius: 6px;
-  background: #0c0b26;
+  background: var(--control);
   cursor: pointer;
 }
 .sets li button:hover,
 .sets li button:focus-visible {
-  border-color: #f2c94c;
+  border-color: var(--hl);
 }
 .sets li svg {
   width: 56px;
@@ -220,3 +232,115 @@ h2 {
     grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
   }
 }
+
+/* photo input: preview with detected cards outlined */
+.photo .hint {
+  margin-top: 6px;
+  font-size: 13px;
+}
+.photo-status {
+  margin: 6px 0;
+}
+.shot {
+  position: relative;
+  margin-top: 6px;
+}
+.shot img,
+.shot svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+.shot svg {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+}
+.shot polygon {
+  fill: none;
+  stroke-width: 4;
+  vector-effect: non-scaling-stroke;
+}
+.shot .ok {
+  stroke: var(--accent);
+}
+.shot .bad {
+  stroke: var(--error);
+}
+
+/* filter panel: segmented rows per attribute (colour, number, shape, shading) and a search box */
+html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card width */
+.tool { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.tool h3 { margin: 0; font-size: 14px; color: var(--muted); font-weight: 600; }
+.filter-tool { --lab: 64px; font-size: 13px; }
+.filter-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.clear-filters { margin: 0; height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.clear-filters:disabled { color: var(--muted); opacity: 0.5; cursor: default; }
+.segmented { display: inline-flex; border: 1px solid var(--seg-line); border-radius: 8px; overflow: hidden; }
+.segmented button { margin: 0; padding: 0 12px; height: 30px; display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--seg-off-text); font-size: 13px; cursor: pointer; }
+.segmented button + button { border-left: 1px solid var(--seg-line); }
+.segmented button:first-child { border-radius: 7px 0 0 7px; } /* end segments follow the group's corners, so a match outline does too */
+.segmented button:last-child { border-radius: 0 7px 7px 0; }
+.segmented button[aria-pressed='true'] { background: var(--seg-on); color: var(--seg-on-text); }
+.segmented button:focus-visible { outline-offset: -2px; }
+.segmented button.implied { box-shadow: inset 0 0 0 1px currentColor; }
+.segmented mark { background: none; color: inherit; font-weight: 700; text-decoration: underline 2px; text-underline-offset: 2px; }
+.filter-rows { display: grid; grid-template-columns: var(--lab) 1fr; gap: 6px 10px; align-items: center; color: var(--muted); }
+.filter-rows .filter-line { display: grid; grid-template-columns: subgrid; grid-column: span 2; align-items: center; }
+.filter-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.filter-rows .segmented { display: inline-grid; grid-template-columns: repeat(3, 100px); justify-self: start; }
+.filter-rows .segmented button { justify-content: flex-start; text-align: left; padding: 0 10px; }
+.filter-rows .segmented button svg { flex: none; width: 22px; }
+.filter-rows .segmented button[aria-pressed='true'] .lab { font-weight: 700; }
+.search-row { display: grid; grid-template-columns: var(--lab) auto 1fr; gap: 6px 10px; align-items: center; margin-top: 8px; }
+.search-row .search { display: contents; color: var(--muted); }
+.search-row input { font: inherit; height: 30px; box-sizing: border-box; width: calc(3 * 100px + 2px); padding: 0 8px; }
+.filter-hint { margin: 0; color: var(--muted); }
+@media (max-width: 600px) {
+  /* two filter rows per line, icons only (names stay in aria-label and title) */
+  .filter-rows { grid-template-columns: auto auto auto auto; column-gap: 8px; justify-content: start; }
+  .filter-rows .segmented { grid-template-columns: repeat(3, 32px); }
+  .filter-rows .segmented button { justify-content: center; padding: 0; }
+  .filter-rows .segmented .lab { display: none; }
+  .search-row { grid-template-columns: var(--lab) 1fr; }
+  .search-row input { width: 100%; }
+  .search-row .filter-hint { grid-column: 2; }
+}
+
+/* picker grid with icon headers (row icons in the 48px first column, column icons on top) */
+.grid9 .head { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 4px; padding: 2px; color: var(--muted); }
+.grid9 .head.row { justify-content: flex-end; }
+.grid9 .sticky { position: sticky; top: 0; z-index: 2; background: var(--bg); }
+.grid9 .corner.flip { display: grid; justify-items: end; align-items: center; padding-right: 5px; z-index: 3; color: var(--muted); cursor: help; }
+.grid9 .corner.flip[data-tip]:hover::after, .grid9 .corner.flip[data-tip]:focus-visible::after {
+  content: attr(data-tip); position: absolute; left: 0; top: calc(100% + 4px); width: max-content; max-width: 220px; padding: 4px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 12px; line-height: 1.3; pointer-events: none; z-index: 10;
+}
+.theme-icon { width: 18px; height: 18px; display: block; }
+
+/* drag-select, photo outlines (tap to correct) and hover card */
+.picker.paint { touch-action: none; user-select: none; }
+.shot svg.edit polygon { fill: transparent; cursor: pointer; }
+.shot polygon { fill: transparent; pointer-events: all; }
+.shot polygon:hover { stroke: var(--focus); }
+.photo-tip { position: fixed; z-index: 40; display: grid; justify-items: center; gap: 4px; width: 120px; padding: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 6px 18px var(--shadow); pointer-events: none; text-align: center; line-height: 1.2; }
+.photo-tip small { color: var(--muted); font-size: 12px; }
+
+/* photo correction panel and confidence */
+.shot polygon.fixed { stroke: var(--focus); }
+.shot polygon.editing { stroke: var(--hl); stroke-width: 6; }
+.fix-panel { margin-top: 10px; }
+.fix-panel h3 { font-size: 14px; }
+.conf-cell { align-self: center; font-size: 12px; font-variant-numeric: tabular-nums; }
+.conf-cell, .conf dd { font-weight: 600; }
+.conf-cell.ok, .conf dd.ok { color: var(--conf-hi); }
+.conf-cell.warn, .conf dd.warn { color: var(--conf-med); }
+.conf-cell.error, .conf dd.error { color: var(--conf-lo); }
+.conf-cell.edited { color: var(--focus); font-style: italic; }
+.fix-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+.fix-foot small { color: var(--muted); }
+.conf { display: grid; gap: 1px; width: 100%; margin: 2px 0 0; font-size: 11px; }
+.conf div { display: flex; justify-content: space-between; gap: 4px; }
+.conf dt { color: var(--muted); }
+.conf dd { margin: 0; font-variant-numeric: tabular-nums; }
