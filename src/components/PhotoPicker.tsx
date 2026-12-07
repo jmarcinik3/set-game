@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Webcam } from './Webcam.tsx';
 import { SetCard } from './CardSvg.tsx';
 import { FilterRows } from './Selection.tsx';
-import { detectCards, detectedIds, warp, type Detected, type Img } from '../logic/photo.ts';
+import { detectAt, detectCards, detectedIds, warp, type Detected, type Img } from '../logic/photo.ts';
 import { ATTRS, cardId, describe, VALUES, type Card } from '../logic/set.ts';
 
 const MAX = 1600; // longest side the photo is scaled to before detection
@@ -47,11 +47,17 @@ const toCheck = (d: Found) => !d.checked && !d.fixed;
 // The photo as read: kept by the parent in the undo history with the picks. `pixels` feed the correction panel's crop.
 export type Shot = { url: string; w: number; h: number; found: Found[]; pixels: ImageData };
 // `onCards`: a new photo was read; `onShot`: the photo changed (checked / corrected), picks unchanged.
-export default function PhotoPicker({ shot, onCards, onFix, onShot, lit, tray, count }: { shot: Shot | null; onCards: (ids: number[], shot: Shot) => void; onFix: (from: number | null, to: number, shot: Shot) => void; onShot: (shot: Shot | null) => void; lit: number[]; tray: ReactNode; count: number }) {
+export default function PhotoPicker({ shot, onCards, onFix, onShot, lit, tray, count, picked, onAdd, tools }: { shot: Shot | null; onCards: (ids: number[], shot: Shot) => void; onFix: (from: number | null, to: number, shot: Shot) => void; onShot: (shot: Shot | null) => void; lit: number[]; tray: ReactNode; count: number; picked: ReadonlySet<number>; onAdd: (id: number) => void; tools?: ReactNode }) {
   const camera = useRef<HTMLInputElement>(null);
   const upload = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [msg, setMsg] = useState('');
+  const [toast, setToast] = useState('');
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(''), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
   const [tip, setTip] = useState<{ d: Found; x: number; y: number } | null>(null); // detection under the pointer
   // Correction panel: the outline being fixed and the unsaved choice. Closing or switching drops the draft.
   const [edit, setEdit] = useState<{ i: number; draft: Draft } | null>(null);
@@ -97,6 +103,21 @@ export default function PhotoPicker({ shot, onCards, onFix, onShot, lit, tray, c
     requestAnimationFrame(() => (panel.current?.querySelector<HTMLElement>('[aria-pressed="true"]') ?? panel.current?.querySelector('button'))?.focus());
   };
   const close = () => setEdit(null);
+  // A tap on the photo outside every outline: look for a missed card there, add it and open it for checking.
+  const findAt = (e: MouseEvent<SVGSVGElement>) => {
+    if (!shot || (e.target as Element).closest('[role="button"]')) return;
+    const m = e.currentTarget.getScreenCTM();
+    if (!m) return;
+    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
+    const d = detectAt(shot.pixels, p.x, p.y, shot.found.map((f) => f.quad));
+    if (!d) { setToast('No card found there. Tap the middle of the card.'); return; }
+    setToast('');
+    const found = [...shot.found, d], next = { ...shot, found };
+    const id = d.card && cardId(d.card);
+    if (id !== null && !picked.has(id)) onFix(null, id, next);
+    else onShot(next);
+    open(found.length - 1, found);
+  };
   // Previous/next card for the panel (`dir` -1 or 1, wraps); only through unchecked cards (and the open one).
   const steps = (found: Found[], i: number) => readingOrder(found).filter((j) => j === i || toCheck(found[j]));
   const step = (dir: number, found = shot!.found, from = edit!.i) => {
@@ -189,19 +210,20 @@ export default function PhotoPicker({ shot, onCards, onFix, onShot, lit, tray, c
     );
 
   const cur = edit && shot ? shot.found[edit.i] : null;
-  const cls = (d: Found, i: number) => `${d.card ? 'ok' : 'bad'}${d.fixed ? ' fixed' : ''}${d.checked ? ' checked' : ''}${unsure(d) ? ' unsure' : ''}${d.card && lit.includes(cardId(d.card)) ? ' lit' : ''}${edit?.i === i ? ' editing' : ''}`; // outline state classes
+  const cls = (d: Found, i: number) => `${d.card ? 'ok' : 'bad'}${d.fixed ? ' fixed' : ''}${d.checked ? ' checked' : ''}${!d.card || !picked.has(cardId(d.card)) ? ' unpicked' : ''}${unsure(d) ? ' unsure' : ''}${d.card && lit.includes(cardId(d.card)) ? ' lit' : ''}${edit?.i === i ? ' editing' : ''}`; // outline state classes
   // Previous / position / next arrows in the header. Unsaved edits are dropped, as on Cancel.
   const pager = () => {
     if (!edit || !shot) return null;
     const list = steps(shot.found, edit.i);
+    if (list.length < 2) return null; // no other card to check
     const pos = `${list.indexOf(edit.i) + 1} / ${list.length} to check`;
     return (
       <div className="fix-pager head" role="group" aria-label="Go to another card">
-        <button type="button" aria-label="Previous card" title="Previous card" disabled={list.length < 2} onClick={() => step(-1)}>
+        <button type="button" aria-label="Previous card" title="Previous card" onClick={() => step(-1)}>
           ‹
         </button>
         <span aria-live="polite" style={{ minWidth: `${2 * String(list.length).length + 3}ch` }}>{pos}</span>
-        <button type="button" aria-label="Next card" title="Next card" disabled={list.length < 2} onClick={() => step(1)}>
+        <button type="button" aria-label="Next card" title="Next card" onClick={() => step(1)}>
           ›
         </button>
       </div>
@@ -257,6 +279,7 @@ export default function PhotoPicker({ shot, onCards, onFix, onShot, lit, tray, c
     <div className="photo" data-tour="photo">
       {input(camera, true, 'Take photo')}
       {input(upload, false, 'Upload image')}
+      {!shot && tools && <div className="photo-tools">{tools}</div>}
       {!shot ? (
         <div
           className={`dropzone${drag ? ' over' : ''}`}
@@ -288,6 +311,7 @@ export default function PhotoPicker({ shot, onCards, onFix, onShot, lit, tray, c
               Cards ({count})
             </button>
           </div>
+          {tools && <div className="photo-tools">{tools}</div>}
           {summary}
         </div>
       )}
@@ -300,7 +324,7 @@ export default function PhotoPicker({ shot, onCards, onFix, onShot, lit, tray, c
       {shot && view === 'photo' && (
         <div className="shot">
           <img src={shot.url} alt="Your photo with detected cards outlined" />
-          <svg viewBox={`0 0 ${shot.w} ${shot.h}`} className="edit">
+          <svg viewBox={`0 0 ${shot.w} ${shot.h}`} className="edit" onClick={findAt}>
             {/* thin black edge outside each outline: a wider black copy, its inner half masked off by the card areas */}
             <mask id="set-photo-edge" maskUnits="userSpaceOnUse" x={0} y={0} width={shot.w} height={shot.h}>
               <rect width={shot.w} height={shot.h} fill="#fff" />
@@ -361,7 +385,7 @@ export default function PhotoPicker({ shot, onCards, onFix, onShot, lit, tray, c
         >
           <div className="filter-head">
             {pager()}
-            <h3>{cur.card ? `Check: ${describe(cur.card)}` : 'Unreadable card: choose its attributes'}</h3>
+            {!cur.card && <h3>Unreadable card: choose its attributes</h3>}
             <button type="button" className="clear-filters" aria-label="Close without saving" title="Close without saving" onClick={close}>
               ✕
             </button>
@@ -387,23 +411,42 @@ export default function PhotoPicker({ shot, onCards, onFix, onShot, lit, tray, c
           <div className="fix-foot">
             {crop && <img className="fix-crop" src={crop} width={48} alt="The card in the photo, straightened" />}
             {complete && <SetCard card={edit.draft as unknown as Card} width={48} small />}
-            <div className="palette">
-              {cur.card && (
-                <button type="button" onClick={confirm} disabled={changed} aria-pressed={!!cur.checked} title={changed ? 'Undo your edits to confirm the card as read' : 'The card is read right'}>
-                  {cur.checked ? '✓ Checked' : '✓ Card is correct'}
-                </button>
-              )}
-              <button type="button" onClick={save} disabled={!complete || !changed}>
-                Save
+            <div className="iconbar" role="toolbar" aria-label="Save or discard">
+              {/* one check mark: saves your edits, or confirms the card as read when nothing changed */}
+              <button
+                type="button"
+                onClick={changed ? save : confirm}
+                disabled={changed ? !complete : !cur.card}
+                aria-pressed={!changed && !!cur.checked}
+                aria-label={changed ? 'Save' : cur.checked ? 'Checked' : 'Card is correct'}
+                title={changed ? (complete ? 'Save your edits' : 'Choose a value in every row to save') : cur.checked ? 'Checked' : 'Card is correct'}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10" /></svg>
               </button>
-              <button type="button" onClick={close}>
-                Cancel
+              {(() => {
+                const id = complete ? cardId(edit.draft as unknown as Card) : null, have = id !== null && picked.has(id);
+                const label = have ? 'Already in your cards' : 'Add to my cards';
+                return (
+                  <button type="button" disabled={id === null || have} aria-label={label} title={label} onClick={() => id !== null && onAdd(id)}>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                  </button>
+                );
+              })()}
+              <button type="button" onClick={close} aria-label="Cancel" title="Cancel">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5M4 12h11a5 5 0 0 1 0 10h-2" /></svg>
               </button>
             </div>
             {!complete && <small>Choose a value in every row to save.</small>}
           </div>
         </div>
       )}
+      {toast &&
+        createPortal(
+          <div className="toast" role="alert">
+            {toast}
+          </div>,
+          document.body,
+        )}
       {cam && (
         <Webcam
           onClose={() => setCam(false)}

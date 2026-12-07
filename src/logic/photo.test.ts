@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { scene, type SceneOpts } from './fixtures/scene.ts';
-import { classify, confidence, detectCards, features, warp } from './photo.ts';
+import { classify, confidence, detectAt, detectCards, features, warp } from './photo.ts';
 import { outlines } from './outline.ts';
 import { ATTRS, DECK } from './set.ts';
 import type { Pt } from './geom.ts';
@@ -33,6 +33,21 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
     for (const o of SCENES) {
       const { img, truth } = scene(o);
       expect(outlines(img).length, `seed ${o.seed}`).toBe(truth.length);
+    }
+  });
+
+  it('a tap finds a missed card, and nothing on bare table or a known card', () => {
+    for (const seed of [1, 2, 3]) {
+      const { img, truth } = scene({ ...CONDITIONS[1], seed });
+      const found = detectCards(img);
+      for (const t of truth.slice(0, 3)) {
+        const [tx, ty] = centre(t.corners);
+        const known = found.filter((f) => Math.hypot(centre(f.quad)[0] - tx, centre(f.quad)[1] - ty) > 20).map((f) => f.quad);
+        expect(known.length, `seed ${seed}`).toBe(truth.length - 1);
+        expect(detectAt(img, tx, ty, known)?.card, `seed ${seed} ${String(t.card)}`).toEqual(t.card);
+        expect(detectAt(img, tx, ty, found.map((f) => f.quad)), 'known card').toBeNull();
+      }
+      expect(detectAt(img, 3, 3, found.map((f) => f.quad)), 'table corner').toBeNull();
     }
   });
 
@@ -71,11 +86,12 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
     expect(classify(f)).toEqual(truth[0].card);
   });
 
-  it('confidence drops near a threshold, for an unclear layout fit and for unequal symbols', () => {
-    const clean = { count: 2, shape: [0.95, 0.6, 0.55] as [number, number, number], shading: [1, 0, 0] as [number, number, number], colour: [0, 1, 0] as [number, number, number], heights: [30, 30], margin: 20, cost: 2 };
+  it('confidence drops near a threshold, for an unclear layout fit, unequal symbols and split shading readings', () => {
+    const clean = { count: 2, shape: [0.95, 0.6, 0.55] as [number, number, number], shading: [1, 0, 0] as [number, number, number], colour: [0, 1, 0] as [number, number, number], heights: [30, 30], margin: 20, cost: 2, agree: 1 };
     for (const c of confidence(clean)) expect(c).toBeGreaterThan(0.99);
     expect(confidence({ ...clean, shape: [0.8, 0.8, 0.5] })[1]).toBeCloseTo(0.5);
     expect(confidence({ ...clean, colour: [0.5, 0.49, 0.01] })[3]).toBeLessThan(0.8);
+    expect(confidence({ ...clean, agree: 4 / 6 })[2], 'shading readings split').toBeLessThan(0.1);
     expect(confidence({ ...clean, margin: 0 })[0]).toBeLessThan(0.2);
     expect(confidence({ ...clean, cost: 20 })[0]).toBeLessThan(0.05);
     expect(confidence({ ...clean, heights: [30, 18] })[0]).toBeLessThan(0.01);

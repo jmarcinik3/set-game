@@ -95,7 +95,8 @@ function shadeTexture(s: Shade): number {
 // trio: frequency, texture and contrast, one per independent signal (profile repeats, local
 // steps, mean level); frequency breaks a three-way split. Best small vote on fixtures + the lab photos
 export const hasInterior = (s: Shade) => vals(s).length >= 20;
-export function shadeTrio(s: Shade): number {
-  const f = shadeFrequency(s), t = shadeTexture(s), c = shadeContrast(s);
+// The three readings (frequency, texture, contrast), each 0 solid, 1 striped, 2 open.
+export const shadeVotes = (s: Shade): [number, number, number] => [shadeFrequency(s), shadeTexture(s), shadeContrast(s)];
+export function shadeTrio(s: Shade, [f, t, c] = shadeVotes(s)): number {
   return t === c ? t : f;
 }

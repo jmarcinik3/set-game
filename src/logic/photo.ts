@@ -4,7 +4,7 @@ import { apply, homography, type Pt } from './geom.ts';
 import { outlines } from './outline.ts';
 import { normalise } from './shapes.ts';
 import { shapeIdeal } from './shape.ts';
-import { hasInterior, shadeTrio } from './shading.ts';
+import { hasInterior, shadeTrio, shadeVotes } from './shading.ts';
 import { cleanInk, countExtent } from './count.ts';
 import { colourShares } from './colour.ts';
 
@@ -42,6 +42,7 @@ export interface Features {
   count: number; // shapes found (vertical bands of ink)
   shape: [number, number, number]; // share of symbols read as each shape by shapeIdeal (shape.ts): diamond, oval, squiggle
   shading: [number, number, number]; // share of symbols read as each shading by shadeTrio (shading.ts): solid, striped, open
+  agree: number; // share of the readings behind shadeTrio (3 per symbol) that agree with the card's shading
   colour: [number, number, number]; // share of saturation-weighted ink pixel votes per colour by colourShares (colour.ts): red, green, purple
   heights: number[];
   cost: number; // how badly the layout fit explains the ink, in entries (0 = perfectly)
@@ -463,7 +464,7 @@ export function features(card: Img): Features | null {
   if (!real.length) return null;
 
   const score = [0, 0, 0];
-  const shades: number[] = [];
+  const shades: number[] = [], votes: number[][] = [];
   const inkC: number[] = [];
   for (const b of real) {
     const sv = new Float32Array((b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1)).fill(NaN), inkV: number[] = [];
@@ -533,7 +534,7 @@ export function features(card: Img): Features | null {
     for (let j = 1; j < bh - 1; j++) for (let i = 1; i < bw - 1; i++) if (opened(i, j)) pts.push([i, j]);
     const m = normalise(pts, opened);
     const sh: Shade = { w: b.x1 - b.x0 + 1, h: b.y1 - b.y0 + 1, v: sv, ink: inkV.length ? median(inkV) : 0.5 };
-    if (hasInterior(sh)) shades.push(shadeTrio(sh));
+    if (hasInterior(sh)) { const v = shadeVotes(sh); votes.push(v); shades.push(shadeTrio(sh, v)); }
     score[shapeIdeal(m)] += 1 / real.length;
   }
   const inks = Float32Array.from(inkC);
@@ -541,7 +542,9 @@ export function features(card: Img): Features | null {
   const shading: [number, number, number] = [0, 0, 0];
   for (const v of shades) shading[v] += 1 / shades.length;
   if (!shades.length) shading[2] = 1;
-  return { count: real.length, shape: score as [number, number, number], shading, colour: colourShares(inks), heights: real.map((b) => (fit.axis === 0 ? b.y1 - b.y0 : b.x1 - b.x0) + 1), margin: fit.margin, cost: fit.cost };
+  const won = shading.indexOf(Math.max(...shading)), all = votes.flat();
+  const agree = all.length ? all.filter((v) => v === won).length / all.length : 0.5; // no interior: a guess
+  return { count: real.length, shape: score as [number, number, number], shading, agree, colour: colourShares(inks), heights: real.map((b) => (fit.axis === 0 ? b.y1 - b.y0 : b.x1 - b.x0) + 1), margin: fit.margin, cost: fit.cost };
 }
 
 // Feature thresholds tuned on the synthetic fixtures (see photo.test.ts); real photos may need retuning.
@@ -567,8 +570,8 @@ export function confidence(f: Features): [number, number, number, number] {
     Math.min(sure(Math.min(...f.heights) / tall - 0.8, 0.03), sure(f.margin - 3, 1.5), sure(12 - f.cost, 2)),
     // shape: gap between the best and second-best share of symbols (symbols disagreeing = unsure)
     sure(best - second, 0.03),
-    // shading: gap between the best and second-best share of symbols
-    sure(sBest - sSecond, 0.03),
+    // shading: symbols agree, and the three readings behind each agree (2 of 3 on one symbol is unsure)
+    Math.min(sure(sBest - sSecond, 0.03), sure(f.agree - 0.8, 0.04)),
     // colour: gap between the best and second-best share of ink pixel votes
     sure(cBest - cSecond, 0.03),
   ];
@@ -580,12 +583,18 @@ export interface Detected {
   conf: [number, number, number, number] | null; // per attribute, with `card`
 }
 
+const read = (img: Img, quad: Pt[]): Detected => {
+  const f = features(flatten(warp(img, quad)));
+  const card = f && classify(f);
+  return { quad, card, conf: card && f ? confidence(f) : null };
+};
 export function detectCards(img: Img): Detected[] {
-  return outlines(img).map((quad) => {
-    const f = features(flatten(warp(img, quad)));
-    const card = f && classify(f);
-    return { quad, card, conf: card && f ? confidence(f) : null };
-  });
+  return outlines(img).map((quad) => read(img, quad));
+}
+// The card under (x, y) (image px) that detection missed, not overlapping `known` outlines; null if none found.
+export function detectAt(img: Img, x: number, y: number, known: Pt[][]): Detected | null {
+  const [quad] = outlines(img, { p: [x, y], known });
+  return quad ? read(img, quad) : null;
 }
 
 export const detectedIds = (found: readonly Detected[]) => [...new Set(found.flatMap((d) => (d.card ? [cardId(d.card)] : [])))];

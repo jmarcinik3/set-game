@@ -85,7 +85,9 @@ function lineQuad(rect: Pt[], edge: Pt[]): Pt[] | null {
   return q as Pt[];
 }
 
-export function outlines(img: Img): Pt[][] {
+// `at`: only the card under that point (image px), for a click on a missed card: the best candidate containing it
+// that is not already one of `known`, with a low score bar; else the bright region grown from the point. [] if none.
+export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }): Pt[][] {
   const minScore = 0.3;
   const f = Math.max(1, Math.ceil(Math.max(img.width, img.height) / WORK));
   const w = Math.floor(img.width / f), h = Math.floor(img.height / f), N = w * h;
@@ -273,6 +275,28 @@ export function outlines(img: Img): Pt[][] {
     }
     return hit / n;
   };
+  if (at) {
+    const [px0, py0] = at.p, clash = (q: Pt[]) => at.known.some((k) => overlap(q, k) > 0.3 || overlap(k, q) > 0.3);
+    const hit = cands.find((c) => c.score >= 0.05 && inPoly(c.quad, px0, py0) && !clash(c.quad));
+    if (hit) return [hit.quad];
+    // fallback: grow from the click over pixels at least 0.75x the brightest min(R,G,B) near it (card white, so a
+    // click on a symbol still starts on paper), capped at 3 typical cards
+    const cx = Math.min(w - 1, Math.max(0, Math.floor(px0 / f))), cy = Math.min(h - 1, Math.max(0, Math.floor(py0 / f)));
+    let seed = cy * w + cx;
+    const r = Math.max(3, Math.round(Math.min(w, h) / 60));
+    for (let y = Math.max(0, cy - r); y <= Math.min(h - 1, cy + r); y++) for (let x = Math.max(0, cx - r); x <= Math.min(w - 1, cx + r); x++) if (lo[y * w + x] > lo[seed]) seed = y * w + x;
+    const t = 0.75 * lo[seed], cap = cardArea ? 3 * cardArea : N / 4, seen = new Uint8Array(N), px: number[] = [], st = [seed];
+    seen[seed] = 1;
+    while (st.length && px.length <= cap) {
+      const q = st.pop()!;
+      px.push(q);
+      const x = q % w;
+      for (const n of [x < w - 1 ? q + 1 : -1, x > 0 ? q - 1 : -1, q + w < N ? q + w : -1, q - w]) if (n >= 0 && !seen[n] && lo[n] >= t) { seen[n] = 1; st.push(n); }
+    }
+    if (px.length > cap || px.length < minSize / 2) return [];
+    const c = add(px, shape(px));
+    return c.aspect <= 2.2 && !clash(c.quad) ? [c.quad] : [];
+  }
   const pick = () => {
     taken.length = 0;
     for (const c of cands) {

@@ -65,7 +65,18 @@ export function SetsView({
   );
   // each hidden card is its own button; a row lights the photo once fully shown
   const list = (
-    <ol className="sets">
+    <ol
+      className="sets"
+      // hover: the row nearest the pointer, so moving across the gaps between rows does not flicker
+      onMouseMove={(e) => {
+        const rows = [...e.currentTarget.children];
+        const dist = (el: Element) => { const r = el.getBoundingClientRect(); return Math.max(0, r.top - e.clientY, e.clientY - r.bottom); };
+        const n = rows.reduce((b, el, i) => (dist(el) < dist(rows[b]) ? i : b), 0);
+        const s = sets[n];
+        onHover(s && rev[n] ? s.filter((_, k) => has(rev[n], k)) : null);
+      }}
+      onMouseLeave={() => onHover(null)}
+    >
       {sets.map((s, n) => (
         <li key={s.join()}>
           <div
@@ -73,8 +84,6 @@ export function SetsView({
             role="group"
             aria-label={name(s, rev[n])}
             tabIndex={rev[n] ? 0 : undefined}
-            onMouseEnter={() => rev[n] && onHover(s.filter((_, k) => has(rev[n], k)))}
-            onMouseLeave={() => onHover(null)}
             onFocus={() => rev[n] && onHover(s.filter((_, k) => has(rev[n], k)))}
             onBlur={() => onHover(null)}
           >

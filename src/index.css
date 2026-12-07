@@ -113,13 +113,6 @@ h2 {
   color: var(--hl);
 }
 
-/* Solver: picker left, result panel right on wide screens; panel first on phones */
-.solver {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
-  gap: 24px;
-  align-items: start;
-}
 .picker {
   display: grid;
   grid-template-columns: repeat(9, minmax(0, 1fr));
@@ -140,7 +133,7 @@ h2 {
   height: auto;
 }
 .pick:hover {
-  border-color: var(--focus);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent); /* a faint selection colour: hover previews a pick */
 }
 .pick.sel {
   border-color: var(--accent);
@@ -149,16 +142,6 @@ h2 {
 .pick.hl {
   border-color: var(--hl);
   background: var(--hl-bg);
-}
-.panel {
-  position: sticky;
-  top: 8px;
-  max-height: calc(100vh - 16px);
-  overflow: auto;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
 }
 .status {
   margin: 0 0 12px;
@@ -207,14 +190,6 @@ h2 {
 }
 
 @media (max-width: 899px) {
-  .solver {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .panel {
-    order: -1;
-    max-height: 45vh;
-    z-index: 5;
-  }
   .picker {
     grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
   }
@@ -308,6 +283,7 @@ html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card
 
 /* drag-select, photo outlines (tap to correct) and hover card */
 .picker.paint { touch-action: none; user-select: none; }
+.shot svg.edit { cursor: crosshair; } /* tap outside the outlines: find a missed card */
 .shot svg.edit polygon { fill: transparent; cursor: pointer; }
 .shot polygon { fill: transparent; pointer-events: all; }
 .shot polygon:hover { stroke: var(--focus); }
@@ -319,6 +295,13 @@ html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card
 .shot polygon.editing { stroke: var(--hl); stroke-width: 6; }
 .fix-panel { margin-top: 10px; }
 .fix-panel h3 { font-size: 14px; }
+.fix-panel .filter-head .clear-filters { margin-left: auto; } /* stays right when the pager and heading are hidden */
+/* the result panel is narrow: one row per attribute, icon-only segments (names stay in aria-label and title) */
+.fix-panel .filter-rows { grid-template-columns: var(--lab) minmax(0, 1fr); column-gap: 10px; }
+.fix-panel .filter-row { flex-wrap: nowrap; align-items: center; }
+.fix-panel .filter-rows .segmented { grid-template-columns: repeat(3, 40px); }
+.fix-panel .filter-rows .segmented button { justify-content: center; padding: 0; }
+.fix-panel .filter-rows .segmented .lab { display: none; }
 .conf-cell { align-self: center; font-size: 12px; font-variant-numeric: tabular-nums; }
 .conf-cell, .conf dd { font-weight: 600; }
 .conf-cell.ok, .conf dd.ok { color: var(--conf-hi); }
@@ -339,6 +322,7 @@ html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card
 .iconbar { display: flex; gap: 2px; }
 .iconbar button { display: grid; place-items: center; width: 34px; height: 34px; margin: 0; padding: 0; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--text); cursor: pointer; }
 .iconbar button:hover:not(:disabled) { border-color: var(--line); background: var(--control); }
+.iconbar button[aria-pressed='true'] { border-color: var(--accent); color: var(--accent); }
 .iconbar button:disabled { opacity: 0.35; cursor: default; }
 .iconbar svg, .drop-icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .dropzone { display: grid; justify-items: center; gap: 8px; padding: 28px 16px; border: 2px dashed var(--line); border-radius: 12px; text-align: center; }
@@ -412,3 +396,34 @@ html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card
 .shot svg .edge polygon { stroke: #000 !important; stroke-width: calc(var(--sw) + 2px) !important; fill: none !important; filter: none !important; }
 
 /* card navigation options (floating button) */
+
+/* manual picker: a foldable section */
+.by-hand > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; margin-bottom: 10px; }
+.by-hand > summary::-webkit-details-marker { display: none; }
+.by-hand > summary::before { content: ''; width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform 0.15s; }
+.by-hand[open] > summary::before { transform: rotate(45deg); }
+.by-hand > summary h2 { margin: 0; }
+.by-hand > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+
+/* toast: short alert at the bottom centre (portal to body) */
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: calc(100vw - 32px); padding: 10px 16px; border: 1px solid var(--line); border-left: 4px solid var(--hl); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: 0 4px 16px var(--shadow); animation: toast-in 0.2s ease-out; }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 8px); } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+
+/* undo / redo / clear in the photo box: right of the Photo/Cards switch, or above the drop zone */
+.photo-tools { display: flex; justify-content: flex-end; margin-left: auto; }
+.photo > .photo-tools { margin-bottom: 6px; }
+/* outlines of cards not in your cards: dashed */
+.shot svg polygon.unpicked { stroke-dasharray: 10 6; } /* the black edge copy too */
+
+/* Solver: three columns on wide screens (photo | picker | sets, status above the photo; sets stay in view);
+   one column on phones: status, photo, sets, picker */
+.solver { display: grid; gap: 16px; align-items: start; grid-template-columns: minmax(0, 1fr); grid-template-areas: 'head' 'photo' 'sets' 'hand'; }
+.solver .box { min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.solver .a-head .panel-head { margin: 0; }
+.solver .a-hand { background: none; border: 0; padding: 0; }
+.a-photo { grid-area: photo; } .a-head { grid-area: head; } .a-sets { grid-area: sets; } .a-hand { grid-area: hand; }
+@media (min-width: 900px) {
+  .solver { grid-template-columns: 340px minmax(0, 1fr) 300px; grid-template-areas: 'head hand sets' 'photo hand sets' '. hand sets'; grid-template-rows: auto auto 1fr; }
+  .solver .a-sets { position: sticky; top: 8px; max-height: calc(100vh - 16px); overflow: auto; }
+}

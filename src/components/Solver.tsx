@@ -141,7 +141,7 @@ export default function Solver({ letters }: { letters: boolean }) {
   const among = <small>among {ids.length} cards</small>;
   const status =
     ids.length < 3 ? (
-      <span>Pick at least 3 cards</span>
+      <small>Pick at least 3 cards</small>
     ) : sets.length ? (
       <>
         <span className="ok">{`${sets.length} ${sets.length === 1 ? 'set' : 'sets'}`}</span> {among}
@@ -262,46 +262,11 @@ export default function Solver({ letters }: { letters: boolean }) {
     return headGrid(rowA, colA, ORDER.filter((a) => present[a].length === 1).map((a) => [a, present[a][0]]), 'Matching cards', present, flip);
   };
 
+  // the manual picker starts open on wide screens, folded on phones (the photo comes first there)
+  const [handOpen, setHandOpen] = useState(() => typeof matchMedia === 'undefined' || matchMedia('(min-width: 900px)').matches);
   return (
     <div className="solver">
-      <section data-tour="picker">
-        <h2>All 81 cards</h2>
-        <div className="tool filter-tool">
-          <div className="filter-head">
-            <h3>Filter</h3>
-            <button type="button" className="clear-filters" disabled={!query.trim()} onClick={() => setQuery('')}>
-              Clear filters
-            </button>
-          </div>
-          <FilterRows order={FILTER_ORDER} rows={parsed.rows} implied={implied} matched={matched} onChange={(rows) => setQuery(serialize({ ...parsed, rows }))} />
-          <div className="search-row">
-            <label className="search">
-              Search <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="purple oval" />
-            </label>
-            {hints.length > 0 && <p className="filter-hint">{hints.join(' · ')}</p>}
-          </div>
-        </div>
-        {picker()}
-      </section>
-
-      <aside className="panel" aria-label="Result">
-        <div className="panel-head">
-          <h2 className="status" role="status" data-tour="status">
-            {status}
-          </h2>
-          <div className="iconbar" role="toolbar" aria-label="Edit your cards">
-            <button type="button" onClick={undo} disabled={!past.length} aria-label="Undo" title="Undo (Ctrl+Z)" aria-keyshortcuts="Control+Z">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5M4 12h11a5 5 0 0 1 0 10h-2" /></svg>
-            </button>
-            <button type="button" onClick={redo} disabled={!future.length} aria-label="Redo" title="Redo (Ctrl+Y)" aria-keyshortcuts="Control+Y">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 7 5 5-5 5m5-5H9a5 5 0 0 0 0 10h2" /></svg>
-            </button>
-            <button type="button" onClick={() => commit(new Set(), picked, null)} disabled={!ids.length && !shot} aria-label="Clear all" title="Clear all" data-tour="clear">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
-            </button>
-          </div>
-        </div>
-
+      <section className="box a-photo" aria-label="Photo">
         <PhotoPicker
           shot={shot}
           onCards={(found, s) => commit(new Set(found), picked, s)}
@@ -314,6 +279,21 @@ export default function Solver({ letters }: { letters: boolean }) {
           }}
           lit={lit}
           count={ids.length}
+          picked={picked}
+          tools={
+            <div className="iconbar" role="toolbar" aria-label="Edit your cards">
+              <button type="button" onClick={undo} disabled={!past.length} aria-label="Undo" title="Undo (Ctrl+Z)" aria-keyshortcuts="Control+Z">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5M4 12h11a5 5 0 0 1 0 10h-2" /></svg>
+              </button>
+              <button type="button" onClick={redo} disabled={!future.length} aria-label="Redo" title="Redo (Ctrl+Y)" aria-keyshortcuts="Control+Y">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 7 5 5-5 5m5-5H9a5 5 0 0 0 0 10h2" /></svg>
+              </button>
+              <button type="button" onClick={() => commit(new Set(), picked, null)} disabled={!ids.length && !shot} aria-label="Clear all" title="Clear all" data-tour="clear">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+              </button>
+            </div>
+          }
+          onAdd={(id) => commit(new Set([...picked, id]), picked, shot)}
           tray={
             <div className="tray" data-tour="tray">
               {ids.length ? (
@@ -330,14 +310,49 @@ export default function Solver({ letters }: { letters: boolean }) {
                   </button>
                 ))
               ) : (
-                <p className="hint">Tap cards on the left to add them.</p>
+                <p className="hint">Add a photo, or pick cards by hand below.</p>
               )}
             </div>
           }
         />
+      </section>
 
-        <SetsView key={ids.join()} sets={sets} ids={ids} letters={letters} onHover={setHover} />
-      </aside>
+      <section className="box a-head" aria-label="Result">
+        <div className="panel-head">
+          <h2 className="status" role="status" data-tour="status">
+            {status}
+          </h2>
+        </div>
+
+      </section>
+      {sets.length > 0 && (
+        <section className="box a-sets" aria-label="Sets">
+          <SetsView key={ids.join()} sets={sets} ids={ids} letters={letters} onHover={setHover} />
+        </section>
+      )}
+
+      <details className="box a-hand by-hand" data-tour="picker" open={handOpen} onToggle={(e) => setHandOpen(e.currentTarget.open)}>
+        <summary>
+          <h2>Pick cards by hand</h2>
+        </summary>
+        <div className="tool filter-tool">
+          <div className="filter-head">
+            <h3>Filter</h3>
+            <button type="button" className="clear-filters" disabled={!query.trim()} onClick={() => setQuery('')}>
+              Clear filters
+            </button>
+          </div>
+          <FilterRows order={FILTER_ORDER} rows={parsed.rows} implied={implied} matched={matched} onChange={(rows) => setQuery(serialize({ ...parsed, rows }))} />
+          <div className="search-row">
+            <label className="search">
+              Search <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="purple oval" />
+            </label>
+            {hints.length > 0 && <p className="filter-hint">{hints.join(' · ')}</p>}
+          </div>
+        </div>
+        {picker()}
+      </details>
+
     </div>
   );
 }

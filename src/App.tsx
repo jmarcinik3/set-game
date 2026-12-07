@@ -21,8 +21,8 @@ const write = (key: string, value: string) => {
 };
 
 const TOUR: TourStep[] = [
-  { target: 'picker', title: 'Pick your cards', text: 'Tap every card you can see on your table. Tap again to remove it.' },
   { target: 'photo', title: 'Read a photo', text: 'Upload or take a photo of your table; it is read on this device. The tour loads an example photo: tap an outline to check or fix a card.' },
+  { target: 'picker', title: 'Pick your cards', text: 'Or open Pick cards by hand and tap every card you can see on your table. Tap again to remove it.' },
   { target: 'status', title: 'Result', text: 'Shows at once whether a set exists among your cards, and how many.' },
   { target: 'tray', title: 'Your cards', text: 'The cards you picked. Tap one to remove it.' },
   { target: 'letters', title: 'Colour-blind mode', text: 'Adds an R, G or P letter to each card for its colour.' },
@@ -32,6 +32,7 @@ const CONTROLS: [string, string][] = [
   ['Tap a card', 'Add or remove it from your cards.'],
   ['Hover / focus a set', 'Highlights its three cards among the ones you picked.'],
   ['Tab / Enter', 'Move between cards; Enter or Space picks one.'],
+  ['Tap a missed card in the photo', 'Finds that card, reads it and adds it to your cards.'],
   ['Clear all', 'Remove every picked card.'],
 ];
 
