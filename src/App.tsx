@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { SharedDefs } from './components/CardSvg.tsx';
+import { Icon, SharedDefs } from './components/CardSvg.tsx';
 import { ControlsPanel, KeyboardIcon, TourIcon } from './components/ControlsPanel.tsx';
 import Solver from './components/Solver.tsx';
 import { Tour, type TourStep } from './components/Tour.tsx';
@@ -21,19 +21,19 @@ const write = (key: string, value: string) => {
 };
 
 const TOUR: TourStep[] = [
-  { target: 'photo', title: 'Read a photo', text: 'Upload or take a photo of your table; it is read on this device. The tour loads an example photo: tap an outline to check or fix a card.' },
-  { target: 'picker', title: 'Pick your cards', text: 'Or open Pick cards by hand and tap every card you can see on your table. Tap again to remove it.' },
-  { target: 'status', title: 'Result', text: 'Shows at once whether a set exists among your cards, and how many.' },
-  { target: 'tray', title: 'Your cards', text: 'The cards you picked. Tap one to remove it.' },
-  { target: 'letters', title: 'Colour-blind mode', text: 'Adds an R, G or P letter to each card for its colour.' },
+  { target: 'photo', title: 'Read a photo', text: 'Take or upload a photo of your table. Tap an outline to check or fix a card; dotted ones are unsure.' },
+  { target: 'picker', title: 'Card picker', text: 'Tap each card you see on the table. Tap it again to remove it.' },
+  { target: 'tray', title: 'Your cards', text: 'Every card you picked, or found in the photo. Tap one to remove it.' },
+  { target: 'sets', title: 'The answer', text: 'How many sets your cards hold. The Sets list hides each card as a ?: tap one to reveal it.' },
 ];
 
 const CONTROLS: [string, string][] = [
-  ['Tap a card', 'Add or remove it from your cards.'],
-  ['Hover / focus a set', 'Highlights its three cards among the ones you picked.'],
-  ['Tab / Enter', 'Move between cards; Enter or Space picks one.'],
-  ['Tap a missed card in the photo', 'Finds that card, reads it and adds it to your cards.'],
-  ['Clear all', 'Remove every picked card.'],
+  ['Tap a card', 'Adds or removes it. With a mouse, drag across cards to pick many.'],
+  ['Photo', 'Tap an outline to check a card, or a missed card to add it. Dashed outlines are not in your cards. Shoot from above, in even light. Photos stay on this device.'],
+  ['Search', 'red|green: red or green. -oval: not oval. same:color or diff:shape: compared with your cards.'],
+  ['Sets', 'Tap a ? to reveal a card; the eye shows all. Hover a set to light its cards on the photo.'],
+  ['Ctrl+Z, Ctrl+Y', 'Undo, redo (Ctrl+Shift+Z also redoes).'],
+  ['Aa', 'Letters on cards (R, G, P), for color blindness.'],
 ];
 
 export default function App() {
@@ -50,6 +50,16 @@ export default function App() {
   }, [tour]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#efeadb' : '#1b1824'); // phone browser bar
+    // the favicon follows the page's theme, not only the system's: keep or drop its dark-mode rule
+    const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    fetch('./favicon.svg')
+      .then((r) => r.text())
+      .then((svg) => {
+        const forced = svg.replace(/@media \(prefers-color-scheme:dark\)\{(\.tile\{[^}]*\})\}/, theme === 'dark' ? '$1' : '');
+        if (icon && forced !== svg) icon.href = `data:image/svg+xml,${encodeURIComponent(forced)}`;
+      })
+      .catch(() => {}); // offline: the system-themed icon stays
   }, [theme]);
   const next = theme === 'dark' ? 'light' : 'dark';
 
@@ -60,9 +70,9 @@ export default function App() {
         <div className="palette app-tools">
           <button
             type="button"
-            data-tour="letters"
+            aria-label="Color letters"
             aria-pressed={letters}
-            title="Show a colour letter on each card"
+            title="Show R, G or P on each card, for color blindness"
             onClick={() => {
               write('set-letters', letters ? '0' : '1');
               setLetters(!letters);
@@ -70,10 +80,10 @@ export default function App() {
           >
             Aa
           </button>
-          <button type="button" aria-label="Controls" aria-pressed={showControls} onClick={() => setShowControls(!showControls)}>
+          <button type="button" data-help aria-label="Controls" title="Controls" aria-expanded={showControls} aria-controls={showControls ? 'controls-panel' : undefined} onClick={() => setShowControls(!showControls)}>
             <KeyboardIcon />
           </button>
-          <button type="button" aria-label="Tour" onClick={() => setTour(true)}>
+          <button type="button" aria-label="Take the tour" title="Take the tour" onClick={() => { setShowControls(false); setTour(true); }}>
             <TourIcon />
           </button>
           <button
@@ -86,16 +96,7 @@ export default function App() {
             }}
           >
             {/* icon of the mode a click switches to: moon in light mode, sun in dark mode */}
-            <svg className="theme-icon" viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              {next === 'dark' ? (
-                <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
-              ) : (
-                <>
-                  <circle cx="12" cy="12" r="4" />
-                  <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
-                </>
-              )}
-            </svg>
+            <Icon name={next === 'dark' ? 'moon' : 'sun'} className="theme-icon" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
           </button>
         </div>
       </header>
@@ -103,13 +104,15 @@ export default function App() {
       <main>
         <Solver letters={letters} />
       </main>
-      {showControls && <ControlsPanel items={CONTROLS} onClose={() => setShowControls(false)} />}
+      {showControls && (
+        <ControlsPanel items={CONTROLS} onClose={() => setShowControls(false)} />
+      )}
       {tour && (
         <Tour
           steps={TOUR}
           onClose={() => {
             write('set-tour-seen', '1');
-            setTour(false);
+            setTour(false); // the example photo stays: the user can keep checking it
           }}
         />
       )}

@@ -4,7 +4,6 @@ import type { Row } from '../logic/filter.ts';
 import { ATTRS, VALUES } from '../logic/set.ts';
 import { INK as CARD_INK } from './CardSvg.tsx';
 
-export const INK = ['#ff6b7d', '#4fd08f', '#a98bff']; // colour words: lighter, to read on dark backgrounds
 const FILTER_LABEL = ['Number', 'Shape', 'Shading', 'Color'];
 export const SHAPE_ICON = ['diamond', 'oval', 'squiggle'];
 
@@ -21,11 +20,13 @@ export function FilterRows({ rows, implied, matched, onChange, order = [0, 1, 2,
 }) {
   const put = (a: number, r: Row) => onChange(rows.map((x, i) => (i === a ? r : x)));
   // A typed "not red" shows as its complement (green and purple pressed), so the buttons only ever mean "one of".
-  const picks = (r: Row) => (r.exc.length ? [0, 1, 2].filter((v) => !r.exc.includes(v) && (!r.inc.length || r.inc.includes(v))) : r.inc);
+  // A typed "neither red nor green" (`!red|green`) shows as purple pressed.
+  const picks = (r: Row) =>
+    r.not ? [0, 1, 2].filter((v) => !r.inc.includes(v) && !r.exc.includes(v)) : r.exc.length ? [0, 1, 2].filter((v) => !r.exc.includes(v) && (!r.inc.length || r.inc.includes(v))) : r.inc;
   const press = (a: number, v: number) => {
     const cur = picks(rows[a]);
     const inc = cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v].sort(); // several values in a row mean OR
-    put(a, { ...rows[a], inc, exc: [] });
+    put(a, { ...rows[a], inc, exc: [], not: false });
   };
   return (
     <div className="filter-rows">
@@ -47,11 +48,13 @@ export function FilterRows({ rows, implied, matched, onChange, order = [0, 1, 2,
                       aria-pressed={on}
                       aria-label={name}
                       title={name}
-                      className={on && !sel ? 'implied' : undefined}
-                      style={attr === 'colour' ? { color: INK[v] } : undefined}
+                      // two states: hand = in the filter (clicked or typed), search = fits the search (the only value left, or a typed word matches its name)
+                      className={sel ? 'hand' : implied[a] === v || matched[a][v] ? 'search' : undefined}
+                      data-implied={!sel && implied[a] === v ? '' : undefined}
+                      style={attr === 'colour' ? { color: `var(--ink-${v})` } : undefined} /* per theme: --ink-* in index.css */
                       onClick={() => press(a, v)}
                     >
-                      <MergedIcon attrs={[a]} vals={[v]} maxH={16} edge={a === 3 && on ? '#fff' : undefined} />
+                      <MergedIcon attrs={[a]} vals={[v]} maxH={16} edge={a === 3 && on ? 'var(--icon-edge)' : undefined} />
                       <span className="lab" aria-hidden>
                         {matched[a][v] ? (
                           <>
@@ -87,7 +90,7 @@ export function MergedIcon({ attrs, vals, maxH = Infinity, edge }: { attrs: numb
   return (
     <svg viewBox={`0 0 60 ${h}`} width={Math.min(22, (maxH * 60) / h)} height={Math.min((22 * h) / 60, maxH)} aria-hidden>
       {Array.from({ length: n }, (_, i) => {
-        const p = { fill: shading <= 0 ? ink : 'none', stroke: edge ?? ink, strokeWidth: 4 };
+        const p = { fill: shading <= 0 ? ink : 'none', stroke: ink, strokeWidth: 4, style: edge ? { stroke: edge } : undefined }; // a var() works in style, not in an attribute
         const name = shape < 0 ? 'rect' : SHAPE_ICON[shape];
         const [top, bottom] = STRIPE_SPAN[name];
         return (

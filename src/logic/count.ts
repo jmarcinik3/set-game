@@ -14,8 +14,12 @@ function rowProfile(ink: Uint8Array): number[] {
 
 // one symbol's height: half the ink width (symbols are 2:1, side by side across the card)
 function symbolHeight(ink: Uint8Array): number {
-  let x0 = CW, x1 = 0;
-  for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) if (ink[y * CW + x]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
+  // first and last column with ink
+  const has = (x: number) => { for (let y = 0; y < CH; y++) if (ink[y * CW + x]) return true; return false; };
+  let x0 = 0, x1 = CW - 1;
+  while (x0 < CW && !has(x0)) x0++;
+  if (x0 === CW) return 0; // no ink: x0 = CW, x1 = 0 before, and max(0, 1 - CW) / 2 = 0
+  while (!has(x1)) x1--;
   return Math.max(0, x1 - x0 + 1) / 2;
 }
 
@@ -55,5 +59,7 @@ export function countExtent(ink: Uint8Array): number {
 export function cleanInk(ink: Uint8Array): Uint8Array {
   const keep = new Uint8Array(CH);
   for (const [a, b] of inkRuns(ink)) keep.fill(1, a, b);
-  return ink.map((v, i) => v & keep[Math.floor(i / CW)]);
+  const out = new Uint8Array(ink.length);
+  for (let y = 0; y < CH; y++) if (keep[y]) for (let i = y * CW; i < y * CW + CW; i++) out[i] = ink[i];
+  return out;
 }

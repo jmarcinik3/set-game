@@ -4,7 +4,16 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="Pick the cards on your table, or take a photo, and see every SET among them. Runs in your browser; photos are not uploaded." />
+    <meta name="theme-color" content="#1b1824" />
     <title>SET Solver</title>
+    <script>
+      // apply the saved theme before the first paint (no dark flash for light users)
+      try {
+        const t = localStorage.getItem('set-theme');
+        document.documentElement.dataset.theme = t === 'light' || t === 'dark' ? t : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      } catch {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

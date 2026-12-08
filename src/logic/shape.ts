@@ -5,9 +5,12 @@ import { templates, TH, TW } from './shapes.ts';
 // clean: open by one pixel (erode, then dilate) and keep the largest piece, so a smudge touching the symbol or a
 // speck beside it does not change the outline. Falls back to the input when nothing survives.
 function clean(m: Uint8Array): Uint8Array {
-  const at = (a: Uint8Array, i: number, j: number) => (i >= 0 && j >= 0 && i < TW && j < TH ? a[j * TW + i] : 0);
-  const er = m.map((_, k) => { const i = k % TW, j = (k - i) / TW; return +(at(m, i, j) && at(m, i - 1, j) && at(m, i + 1, j) && at(m, i, j - 1) && at(m, i, j + 1)); });
-  const op = er.map((_, k) => { const i = k % TW, j = (k - i) / TW; return +!!(at(er, i, j) || at(er, i - 1, j) || at(er, i + 1, j) || at(er, i, j - 1) || at(er, i, j + 1)); });
+  const N = TW * TH, er = new Uint8Array(N), op = new Uint8Array(N);
+  // erode then dilate by the 4-neighbourhood (outside the grid = 0)
+  for (let j = 0, k = 0; j < TH; j++) for (let i = 0; i < TW; i++, k++)
+    er[k] = +!!(m[k] && i > 0 && m[k - 1] && i < TW - 1 && m[k + 1] && j > 0 && m[k - TW] && j < TH - 1 && m[k + TW]);
+  for (let j = 0, k = 0; j < TH; j++) for (let i = 0; i < TW; i++, k++)
+    op[k] = +!!(er[k] || (i > 0 && er[k - 1]) || (i < TW - 1 && er[k + 1]) || (j > 0 && er[k - TW]) || (j < TH - 1 && er[k + TW]));
   const lab = new Int32Array(TW * TH);
   let best = 0, bestN = 0, id = 0;
   for (let s = 0; s < TW * TH; s++) {
@@ -19,11 +22,17 @@ function clean(m: Uint8Array): Uint8Array {
     while (st.length) {
       const p = st.pop()!, i = p % TW;
       n++;
-      for (const q of [i < TW - 1 ? p + 1 : -1, i > 0 ? p - 1 : -1, p + TW < TW * TH ? p + TW : -1, p - TW]) if (q >= 0 && op[q] && !lab[q]) { lab[q] = id; st.push(q); }
+      if (i < TW - 1 && op[p + 1] && !lab[p + 1]) { lab[p + 1] = id; st.push(p + 1); }
+      if (i > 0 && op[p - 1] && !lab[p - 1]) { lab[p - 1] = id; st.push(p - 1); }
+      if (p + TW < N && op[p + TW] && !lab[p + TW]) { lab[p + TW] = id; st.push(p + TW); }
+      if (p - TW >= 0 && op[p - TW] && !lab[p - TW]) { lab[p - TW] = id; st.push(p - TW); }
     }
     if (n > bestN) { bestN = n; best = id; }
   }
-  return bestN ? m.map((_, k) => +(lab[k] === best && !!op[k])) : m;
+  if (!bestN) return m;
+  const out = new Uint8Array(N);
+  for (let k = 0; k < N; k++) out[k] = +(lab[k] === best && op[k] === 1);
+  return out;
 }
 
 // per column: ink height and the centre of the ink (centreline)

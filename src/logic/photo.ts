@@ -1,12 +1,13 @@
 // Find SET cards in a photo and read each one. Pure: works on ImageData-shaped pixels, no DOM.
 import { cardId, type Card, type V } from './set.ts';
-import { apply, homography, type Pt } from './geom.ts';
+import { homography, type Pt } from './geom.ts';
 import { outlines } from './outline.ts';
 import { normalise } from './shapes.ts';
 import { shapeIdeal } from './shape.ts';
 import { hasInterior, shadeTrio, shadeVotes } from './shading.ts';
 import { cleanInk, countExtent } from './count.ts';
 import { colourShares } from './colour.ts';
+import { select } from './select.ts';
 
 export interface Img {
   width: number;
@@ -20,17 +21,18 @@ export const CH = 150;
 // The card inside `quad`, warped to CW x CH (bilinear).
 export function warp(img: Img, quad: readonly Pt[]): Img {
   const H = homography([[0, 0], [CW, 0], [CW, CH], [0, CH]], quad);
-  const data = new Uint8ClampedArray(CW * CH * 4);
+  const data = new Uint8ClampedArray(CW * CH * 4), src = img.data, W = img.width;
   for (let y = 0; y < CH; y++) {
     for (let x = 0; x < CW; x++) {
-      const [sx, sy] = apply(H, x + 0.5, y + 0.5);
-      const x0 = Math.max(0, Math.min(img.width - 2, Math.floor(sx - 0.5)));
+      // apply(H, x + 0.5, y + 0.5), inline
+      const X = x + 0.5, Y = y + 0.5, hw = H[6] * X + H[7] * Y + H[8];
+      const sx = (H[0] * X + H[1] * Y + H[2]) / hw, sy = (H[3] * X + H[4] * Y + H[5]) / hw;
+      const x0 = Math.max(0, Math.min(W - 2, Math.floor(sx - 0.5)));
       const y0 = Math.max(0, Math.min(img.height - 2, Math.floor(sy - 0.5)));
       const fx = Math.max(0, Math.min(1, sx - 0.5 - x0)), fy = Math.max(0, Math.min(1, sy - 0.5 - y0));
-      const o = (y * CW + x) * 4;
+      const o = (y * CW + x) * 4, i00 = (y0 * W + x0) * 4, i01 = ((y0 + 1) * W + x0) * 4;
       for (let k = 0; k < 3; k++) {
-        const at = (xx: number, yy: number) => img.data[(yy * img.width + xx) * 4 + k];
-        data[o + k] = (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+        data[o + k] = (src[i00 + k] * (1 - fx) + src[i00 + 4 + k] * fx) * (1 - fy) + (src[i01 + k] * (1 - fx) + src[i01 + 4 + k] * fx) * fy;
       }
       data[o + 3] = 255;
     }
@@ -49,7 +51,7 @@ export interface Features {
   margin: number; // symbol entries the best layout with another count gets wrong beyond the chosen fit (0 = a tie) // px height of each shape (a card is 150 px tall): equal on a clean read, tall when shapes merged
 }
 
-const median = (a: number[]) => a.sort((x, y) => x - y)[a.length >> 1];
+const median = (a: ArrayLike<number>) => select(a, a.length >> 1);
 
 // Layout model: n symbols each h long along the layout axis, gaps of g, centred on the card shifted by d.
 // axis 0: stacked down the card (fit to rows); axis 1: side by side (fit to columns). Whole card units.
@@ -162,14 +164,30 @@ function solve(AtA: number[][], Atb: number[]): number[] {
 // Gaussian at (cx, cy), radius exp(ls). Each also has a linear strength (in the coefficients).
 type Part = { kind: 'edge'; a: number; t: number; lw: number } | { kind: 'spot'; cx: number; cy: number; ls: number };
 const UV = (x: number, y: number) => [x / CW - 0.5, (y / CH - 0.5) * 1.5];
-// value of a part at (u, v) and its derivatives by the part's 3 parameters
-function part(p: Part, u: number, v: number): [number, number, number, number] {
+// value of a part at (u, v) and its derivatives by the part's 3 parameters (into `out`)
+// The part's constants (exp, cos, sin of its parameters) are computed once per part, not per pixel.
+type PartFn = { value: (u: number, v: number) => number; grad: (u: number, v: number, out: Float64Array) => number };
+function partFn(p: Part): PartFn {
   if (p.kind === 'edge') {
-    const w = Math.exp(p.lw), ca = Math.cos(p.a), sa = Math.sin(p.a), z = (u * ca + v * sa - p.t) / w, s = 1 / (1 + Math.exp(-z)), d = s * (1 - s);
-    return [s, (d * (-u * sa + v * ca)) / w, -d / w, -d * z];
+    const w = Math.exp(p.lw), ca = Math.cos(p.a), sa = Math.sin(p.a), t = p.t;
+    return {
+      value: (u, v) => 1 / (1 + Math.exp(-((u * ca + v * sa - t) / w))),
+      grad: (u, v, out) => {
+        const z = (u * ca + v * sa - t) / w, s = 1 / (1 + Math.exp(-z)), d = s * (1 - s);
+        out[0] = (d * (-u * sa + v * ca)) / w; out[1] = -d / w; out[2] = -d * z;
+        return s;
+      },
+    };
   }
-  const r2 = Math.exp(2 * p.ls), du = u - p.cx, dv = v - p.cy, d2 = du * du + dv * dv, g = Math.exp(-d2 / (2 * r2));
-  return [g, (g * du) / r2, (g * dv) / r2, (g * d2) / r2];
+  const r2 = Math.exp(2 * p.ls), r22 = 2 * r2, cx = p.cx, cy = p.cy;
+  return {
+    value: (u, v) => { const du = u - cx, dv = v - cy; return Math.exp(-(du * du + dv * dv) / r22); },
+    grad: (u, v, out) => {
+      const du = u - cx, dv = v - cy, d2 = du * du + dv * dv, g = Math.exp(-d2 / r22);
+      out[0] = (g * du) / r2; out[1] = (g * dv) / r2; out[2] = (g * d2) / r2;
+      return g;
+    },
+  };
 }
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const setPart = (p: Part, q: number[]): Part => (p.kind === 'edge'
@@ -181,10 +199,10 @@ const PARTS: Part['kind'][] = ['spot', 'edge'];
 
 type Pt3 = { b: number; t: number[]; uv: number[] };
 // the model at one point: smooth terms then each part's value, times the coefficients
-function at(p: Pt3, c: number[], parts: Part[]): number {
+function at(p: Pt3, c: number[], parts: PartFn[]): number {
   let m = 0;
   for (let q = 0; q < p.t.length; q++) m += p.t[q] * c[q];
-  for (let q = 0; q < parts.length; q++) m += c[p.t.length + q] * part(parts[q], p.uv[0], p.uv[1])[0];
+  for (let q = 0; q < parts.length; q++) m += c[p.t.length + q] * parts[q].value(p.uv[0], p.uv[1]);
   return m;
 }
 
@@ -209,8 +227,9 @@ function guess(pts: Pt3[], res: number[], kind: Part['kind']): Part {
 function linFit(pts: Pt3[], parts: Part[]): number[] | null {
   if (pts.length < 20) return null;
   const n = pts[0].t.length + parts.length, AtA = Array.from({ length: n }, () => Array.from({ length: n }, () => 0)), Atb = Array.from({ length: n }, () => 0);
+  const fns = parts.map(partFn);
   for (const p of pts) {
-    const r = [...p.t, ...parts.map((pp) => part(pp, p.uv[0], p.uv[1])[0])];
+    const r = [...p.t, ...fns.map((f) => f.value(p.uv[0], p.uv[1]))];
     for (let i = 0; i < n; i++) { Atb[i] += r[i] * p.b; for (let j = i; j < n; j++) AtA[i][j] += r[i] * r[j]; }
   }
   for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) AtA[i][j] = AtA[j][i];
@@ -224,22 +243,24 @@ function fitParts(pts: Pt3[], c0: number[], kinds: Part['kind'][]): Part[] {
   // then all strengths solved by linear least squares (so the first step already moves the parts' shapes)
   let parts: Part[] = [], c = [...c0];
   for (const k of kinds) {
-    const res = pts.map((p) => p.b - at(p, c, parts));
+    const fns = parts.map(partFn);
+    const res = pts.map((p) => p.b - at(p, c, fns));
     parts = [...parts, guess(pts, res, k)];
     c = linFit(pts, parts) ?? [...c, 0];
   }
   const nl = c.length, n = nl + 3 * parts.length, ns = c0.length;
-  const sse = (cc: number[], pp: Part[]) => { let e = 0; for (const p of pts) e += (p.b - at(p, cc, pp)) ** 2; return e; };
+  const sse = (cc: number[], pp: Part[]) => { const fns = pp.map(partFn); let e = 0; for (const p of pts) e += (p.b - at(p, cc, fns)) ** 2; return e; };
   let err = sse(c, parts), lambda = 1e-2;
-  const J = new Float64Array(n);
+  const J = new Float64Array(n), dg = new Float64Array(3);
   for (let iter = 0; iter < 15; iter++) {
     const JtJ = Array.from({ length: n }, () => new Float64Array(n)), Jtr = new Float64Array(n);
+    const fns = parts.map(partFn);
     for (const p of pts) {
       let m = 0;
       for (let q = 0; q < ns; q++) { J[q] = p.t[q]; m += p.t[q] * c[q]; }
       for (let q = 0; q < parts.length; q++) {
-        const [g, d0, d1, d2] = part(parts[q], p.uv[0], p.uv[1]), k = c[ns + q], o = nl + 3 * q;
-        J[ns + q] = g; J[o] = k * d0; J[o + 1] = k * d1; J[o + 2] = k * d2; m += k * g;
+        const g = fns[q].grad(p.uv[0], p.uv[1], dg), k = c[ns + q], o = nl + 3 * q;
+        J[ns + q] = g; J[o] = k * dg[0]; J[o + 1] = k * dg[1]; J[o + 2] = k * dg[2]; m += k * g;
       }
       const r = p.b - m;
       for (let a = 0; a < n; a++) { const ja = J[a]; Jtr[a] += ja * r; const row = JtJ[a]; for (let b = a; b < n; b++) row[b] += ja * J[b]; }
@@ -280,18 +301,25 @@ function whiteField(card: Img): { white: Float32Array; paper: Uint8Array } {
   for (let y = M; y < CH - M; y++) for (let x = M; x < CW - M; x++) paper[y * CW + x] = 1;
   const T = smoothTable(), ns = T.length / N;
   // the basis at each pixel: smooth terms then the parts' values; rebuilt only when the parts change
-  let parts: Part[] = [], nb = ns, B = T;
+  // (the smooth terms T, then the parts' values P: one basis row per pixel, read in that order)
+  let parts: Part[] = [], nb = ns, np = 0, P = new Float64Array(0);
   const rebuild = () => {
-    nb = ns + parts.length;
-    if (!parts.length) { B = T; return; }
-    B = new Float64Array(N * nb);
+    np = parts.length;
+    nb = ns + np;
+    P = new Float64Array(N * np);
+    const fns = parts.map(partFn);
     for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) {
-      const i = y * CW + x, [u, v] = UV(x, y);
-      for (let q = 0; q < ns; q++) B[i * nb + q] = T[i * ns + q];
-      for (let q = 0; q < parts.length; q++) B[i * nb + ns + q] = part(parts[q], u, v)[0];
+      const i = y * CW + x, u = x / CW - 0.5, v = (y / CH - 0.5) * 1.5; // UV(x, y)
+      for (let q = 0; q < np; q++) P[i * np + q] = fns[q].value(u, v);
     }
   };
-  const value = (i: number) => { let m = 0; for (let q = 0; q < nb; q++) m += B[i * nb + q] * c[q]; return m; };
+  const value = (i: number) => {
+    let m = 0;
+    for (let q = 0; q < ns; q++) m += T[i * ns + q] * c[q];
+    for (let q = 0; q < np; q++) m += P[i * np + q] * c[ns + q];
+    return m;
+  };
+  const r = new Float64Array(ns + 8); // one pixel's basis row
   let c: number[] = [];
   // linear least squares on the basis over the paper pixels of every 2nd row and column (parts fixed)
   const fit = () => {
@@ -301,8 +329,10 @@ function whiteField(card: Img): { white: Float32Array; paper: Uint8Array } {
       const i = y * CW + x;
       if (!paper[i]) continue;
       n++;
-      const o = i * nb, b = lum[i];
-      for (let p = 0; p < nb; p++) { const r = B[o + p]; Atb[p] += r * b; const row = AtA[p]; for (let q = p; q < nb; q++) row[q] += r * B[o + q]; }
+      const b = lum[i];
+      for (let q = 0; q < ns; q++) r[q] = T[i * ns + q];
+      for (let q = 0; q < np; q++) r[ns + q] = P[i * np + q];
+      for (let p = 0; p < nb; p++) { const rp = r[p]; Atb[p] += rp * b; const row = AtA[p]; for (let q = p; q < nb; q++) row[q] += rp * r[q]; }
     }
     if (n < 20) return null;
     for (let p = 0; p < nb; p++) for (let q = 0; q < p; q++) AtA[p][q] = AtA[q][p];
@@ -335,7 +365,10 @@ function whiteField(card: Img): { white: Float32Array; paper: Uint8Array } {
 // paper's median white so the colour cast and overall level stay for features().
 function flatten(card: Img): Img {
   const { white, paper } = whiteField(card);
-  const w = [...white].filter((_, i) => paper[i]);
+  let nw = 0;
+  for (let i = 0; i < white.length; i++) nw += paper[i];
+  const w = new Float32Array(nw);
+  for (let i = 0, k = 0; i < white.length; i++) if (paper[i]) w[k++] = white[i];
   const ref = w.length ? median(w) : 255, data = new Uint8ClampedArray(card.data);
   for (let i = 0; i < CW * CH; i++) for (let k = 0; k < 3; k++) data[i * 4 + k] = (card.data[i * 4 + k] * ref) / white[i];
   return { width: CW, height: CH, data };
@@ -357,15 +390,16 @@ export function features(card: Img): Features | null {
   const bg = band.map(median);
   const X0 = 10, X1 = CW - 10, Y0 = 12, Y1 = CH - 12;
   // darkest channel relative to the card white: 1 = card white, 0 = black
-  const raw = (x: number, y: number) => Math.min(at(x, y, 0) / bg[0], at(x, y, 1) / bg[1], at(x, y, 2) / bg[2]);
+  const rawA = new Float64Array(CW * CH); // computed once per pixel, read many times
+  for (let i = 0; i < CW * CH; i++) rawA[i] = Math.min(card.data[i * 4] / bg[0], card.data[i * 4 + 1] / bg[1], card.data[i * 4 + 2] / bg[2]);
+  const raw = (x: number, y: number) => rawA[y * CW + x];
   // Glare lights part of a card and its ink with it. Local white = the 90th percentile per 20 px cell, maxed over the
   // 3x3 neighbouring cells (so a solid symbol never becomes "white"), interpolated; only brighter than the band counts.
   const G = 20, gw = Math.ceil(CW / G), gh = Math.ceil(CH / G);
   const cell = Array.from({ length: gw * gh }, (_, i) => {
     const cx = i % gw, cy = (i - cx) / gw, v: number[] = [];
     for (let y = cy * G; y < Math.min(CH, cy * G + G); y++) for (let x = cx * G; x < Math.min(CW, cx * G + G); x++) v.push(raw(x, y));
-    v.sort((a, b) => a - b);
-    return v[Math.floor(v.length * 0.9)];
+    return select(v, Math.floor(v.length * 0.9));
   });
   const lit = cell.map((_, i) => {
     const cx = i % gw, cy = (i - cx) / gw;
@@ -473,14 +507,18 @@ export function features(card: Img): Features | null {
       const o = new Uint8Array(bw * bh);
       const st = [0];
       o[0] = 1;
+      const blocked = r ? wall : inkAt; // r = 0: the wall is the ink itself
+      const go = (ni: number, nj: number) => {
+        const q = nj * bw + ni;
+        if (!o[q] && !blocked(ni, nj)) { o[q] = 1; st.push(q); }
+      };
       while (st.length) {
         const p = st.pop()!;
         const i = p % bw, j = (p - i) / bw;
-        for (const [ni, nj] of [[i + 1, j], [i - 1, j], [i, j + 1], [i, j - 1]]) {
-          if (ni < 0 || nj < 0 || ni >= bw || nj >= bh) continue;
-          const q = nj * bw + ni;
-          if (!o[q] && !wall(ni, nj)) { o[q] = 1; st.push(q); }
-        }
+        if (i + 1 < bw) go(i + 1, j);
+        if (i > 0) go(i - 1, j);
+        if (j + 1 < bh) go(i, j + 1);
+        if (j > 0) go(i, j - 1);
       }
       if (!r) return o;
       const g = new Uint8Array(bw * bh); // outside grown back by r, but never over real ink
@@ -497,31 +535,41 @@ export function features(card: Img): Features | null {
     const filled = (o: Uint8Array) => o.reduce((m, v) => m + (v ? 0 : 1), 0);
     let out = flood(0);
     for (let r = 1; r <= 3 && filled(out) < 0.35 * bw * bh; r++) out = flood(r);
+    // Interior test below: no outside pixel on the 9 x 9 square's border around (i, j), all of it in the box.
+    // col[k]: an outside pixel in column i, rows j-4..j+4; row[k]: in row j, columns i-4..i+4 (where those fit)
+    const col = new Uint8Array(bw * bh), row = new Uint8Array(bw * bh);
+    for (let i = 0; i < bw; i++) for (let j = 4; j + 4 < bh; j++) { let a = 0; for (let d = -4; d <= 4; d++) a |= out[(j + d) * bw + i]; col[j * bw + i] = a; }
+    for (let j = 0; j < bh; j++) for (let i = 4; i + 4 < bw; i++) { let a = 0; for (let d = -4; d <= 4; d++) a |= out[j * bw + i + d]; row[j * bw + i] = a; }
     for (let j = 1; j < bh - 1; j++) {
       for (let i = 1; i < bw - 1; i++) {
         if (out[j * bw + i]) continue;
         const x = b.x0 + i - 1, y = b.y0 + j - 1;
         if (ink[y * CW + x]) { inkV.push(dark(x, y)); inkC.push(at(x, y, 0) / bg[0], at(x, y, 1) / bg[1], at(x, y, 2) / bg[2], dark(x, y)); }
         // Interior: 4 px from the outside in every direction.
-        let deep = true;
-        for (let d = -4; d <= 4 && deep; d++) {
-          if (out[(j + d) * bw + i - 4] || out[(j + d) * bw + i + 4] || out[(j - 4) * bw + i + d] || out[(j + 4) * bw + i + d]) deep = false;
-          if (j - 4 < 0 || j + 4 >= bh || i - 4 < 0 || i + 4 >= bw) deep = false;
-        }
+        const deep = j - 4 >= 0 && j + 4 < bh && i - 4 >= 0 && i + 4 < bw &&
+          !col[j * bw + i - 4] && !col[j * bw + i + 4] && !row[(j - 4) * bw + i] && !row[(j + 4) * bw + i];
         if (deep) { sv[(j - 1) * (b.x1 - b.x0 + 1) + i - 1] = dark(x, y); }
       }
     }
     // the filled shape, deskewed and resampled to the template grid
     // opened (eroded then dilated, radius 2) so a thin smudge stub sticking out of the shape is cut off
-    const isIn = (i: number, j: number) => i > 0 && j > 0 && i < bw - 1 && j < bh - 1 && !out[j * bw + i];
-    const near = (f: (i: number, j: number) => boolean, i: number, j: number, all: boolean) => {
-      for (let dj = -2; dj <= 2; dj++) for (let di = -2; di <= 2; di++) if (f(i + di, j + dj) !== all) return !all;
-      return all;
+    // 5x5 erosion then 5x5 dilation, each as a row pass then a column pass (exact for a 0/1 mask; outside the box = 0)
+    const inside = new Uint8Array(bw * bh);
+    for (let j = 1; j < bh - 1; j++) for (let i = 1; i < bw - 1; i++) inside[j * bw + i] = out[j * bw + i] ? 0 : 1;
+    const pass = (src: Uint8Array, dx: number, dy: number, all: boolean) => {
+      const dst = new Uint8Array(bw * bh);
+      for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++) {
+        let v = all;
+        for (let d = -2; d <= 2; d++) {
+          const x = i + d * dx, y = j + d * dy, s = x >= 0 && y >= 0 && x < bw && y < bh && src[y * bw + x] === 1;
+          if (s !== all) { v = !all; break; }
+        }
+        dst[j * bw + i] = +v;
+      }
+      return dst;
     };
-    const er = new Uint8Array(bw * bh);
-    for (let j = 1; j < bh - 1; j++) for (let i = 1; i < bw - 1; i++) er[j * bw + i] = +near(isIn, i, j, true);
-    const inEr = (i: number, j: number) => i >= 0 && j >= 0 && i < bw && j < bh && er[j * bw + i] === 1;
-    const opened = (i: number, j: number) => isIn(i, j) && near(inEr, i, j, false);
+    const er = pass(pass(inside, 1, 0, true), 0, 1, true), dil = pass(pass(er, 1, 0, false), 0, 1, false);
+    const opened = (i: number, j: number) => i > 0 && j > 0 && i < bw - 1 && j < bh - 1 && inside[j * bw + i] === 1 && dil[j * bw + i] === 1;
     const pts: Pt[] = [];
     for (let j = 1; j < bh - 1; j++) for (let i = 1; i < bw - 1; i++) if (opened(i, j)) pts.push([i, j]);
     const m = normalise(pts, opened);
@@ -559,7 +607,8 @@ export function confidence(f: Features): [number, number, number, number] {
   const [cBest, cSecond] = [...f.colour].sort((a, b) => b - a);
   return [
     // number: symbols of equal length, and a clear win of the chosen layout over every layout with another count
-    Math.min(sure(Math.min(...f.heights) / tall - 0.8, 0.03), sure(f.margin - 3, 1.5), sure(12 - f.cost, 2)),
+    // (a clean one-symbol card wins by ~4.5 entries: sure; a near tie under 3 stays unsure)
+    Math.min(sure(Math.min(...f.heights) / tall - 0.8, 0.03), sure(f.margin - 2, 1), sure(12 - f.cost, 2)),
     // shape: gap between the best and second-best share of symbols (symbols disagreeing = unsure)
     sure(best - second, 0.03),
     // shading: symbols agree, and the three readings behind each agree (2 of 3 on one symbol is unsure)
@@ -575,18 +624,18 @@ export interface Detected {
   conf: [number, number, number, number] | null; // per attribute, with `card`
 }
 
-const read = (img: Img, quad: Pt[]): Detected => {
+export const readQuad = (img: Img, quad: Pt[]): Detected => {
   const f = features(flatten(warp(img, quad)));
   const card = f && classify(f);
   return { quad, card, conf: card && f ? confidence(f) : null };
 };
 export function detectCards(img: Img): Detected[] {
-  return outlines(img).map((quad) => read(img, quad));
+  return outlines(img).map((quad) => readQuad(img, quad));
 }
 // The card under (x, y) (image px) that detection missed, not overlapping `known` outlines; null if none found.
 export function detectAt(img: Img, x: number, y: number, known: Pt[][]): Detected | null {
   const [quad] = outlines(img, { p: [x, y], known });
-  return quad ? read(img, quad) : null;
+  return quad ? readQuad(img, quad) : null;
 }
 
 export const detectedIds = (found: readonly Detected[]) => [...new Set(found.flatMap((d) => (d.card ? [cardId(d.card)] : [])))];

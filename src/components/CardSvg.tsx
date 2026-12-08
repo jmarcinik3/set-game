@@ -1,3 +1,4 @@
+import type { SVGProps } from 'react';
 import { describe, type Card } from '../logic/set.ts';
 
 // Static art lives in src/assets/*.svg. Each file becomes a <symbol> (id "set-<file name>") and its own <defs> are
@@ -14,6 +15,13 @@ const SYMBOLS = Object.entries(FILES)
     return `<symbol id="${id}" viewBox="${viewBox}">${body}</symbol>`;
   })
   .join('');
+
+// A button icon from src/assets/icon-<name>.svg; stroke and size come from the surrounding CSS or the props
+export const Icon = ({ name, ...p }: { name: string } & SVGProps<SVGSVGElement>) => (
+  <svg viewBox="0 0 24 24" aria-hidden="true" {...p}>
+    <use href={`#set-icon-${name}`} />
+  </svg>
+);
 
 export function SharedDefs() {
   return (
@@ -36,7 +44,7 @@ export function SetCard({ card, letters = false, width = 100, small = false }: {
   const [count, shape, shading, colour] = card;
   const fill = shading === 0 ? INK[colour] : shading === 1 ? (small ? STRIPE_WIDE : STRIPE)[colour] : 'none';
   return (
-    <svg viewBox="0 0 100 150" width={width} height={width * 1.5} role="img" aria-label={describe(card)}>
+    <svg className="set-card" viewBox="0 0 100 150" width={width} height={width * 1.5} role="img" aria-label={describe(card)}>
       <rect x="1" y="1" width="98" height="148" rx="9" fill="#f7f6f1" stroke="#9a9ab0" />
       {ROWS[count].map((cy) => (
         <use key={cy} href={`#set-shape-${SHAPE[shape]}`} x="12.5" y={cy - 18.75} width="75" height="37.5" fill={fill} stroke={INK[colour]} strokeWidth="3" />

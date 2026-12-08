@@ -10,6 +10,7 @@
 // Consensus: best score first, skipping candidates that overlap one already taken.
 import { area, convexHull, minAreaRect, type Pt } from './geom.ts';
 import type { Img } from './photo.ts';
+import { select } from './select.ts';
 
 interface Cand {
   quad: Pt[];
@@ -58,13 +59,19 @@ const distSeg = (p: Pt, a: Pt, b: Pt) => {
 
 // Refine a rectangle by fitting a line to the boundary points of each side (middle 70% only: corners are rounded).
 function lineQuad(rect: Pt[], edge: Pt[]): Pt[] | null {
+  // each point's distance to the 4 sides, and its nearest side (computed once, not once per side)
+  const dist = new Float64Array(edge.length * 4), nearest = new Uint8Array(edge.length);
+  edge.forEach((p, i) => {
+    let m = 0;
+    for (let j = 0; j < 4; j++) { dist[i * 4 + j] = distSeg(p, rect[j], rect[(j + 1) % 4]); if (dist[i * 4 + j] < dist[i * 4 + m]) m = j; }
+    nearest[i] = m;
+  });
   const lines = rect.map((a, k) => {
     const b = rect[(k + 1) % 4];
     const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    let pts = edge.filter((p) => {
-      const near = rect.map((c, j) => distSeg(p, c, rect[(j + 1) % 4]));
+    let pts = edge.filter((p, i) => {
       // only the outer boundary: symbol outlines inside the card are boundary pixels too
-      if (near[k] > 3 || near.indexOf(Math.min(...near)) !== k) return false;
+      if (dist[i * 4 + k] > 3 || nearest[i] !== k) return false;
       const t = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / (len * len);
       return t > 0.15 && t < 0.85;
     });
@@ -91,14 +98,14 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }): Pt[][] {
   const minScore = 0.3;
   const f = Math.max(1, Math.ceil(Math.max(img.width, img.height) / WORK));
   const w = Math.floor(img.width / f), h = Math.floor(img.height / f), N = w * h;
-  const lo = new Float32Array(N), hi = new Float32Array(N);
+  const lo = new Float32Array(N), hi = new Float32Array(N), data = img.data, IW = img.width;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       let r = 0, g = 0, b = 0;
       for (let dy = 0; dy < f; dy++) {
         for (let dx = 0; dx < f; dx++) {
-          const i = ((y * f + dy) * img.width + x * f + dx) * 4;
-          r += img.data[i]; g += img.data[i + 1]; b += img.data[i + 2];
+          const i = ((y * f + dy) * IW + x * f + dx) * 4;
+          r += data[i]; g += data[i + 1]; b += data[i + 2];
         }
       }
       const k = f * f;
@@ -127,20 +134,39 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }): Pt[][] {
     return m;
   })();
 
-  // edges: Sobel magnitude on min(R,G,B), above max(30, its 90th percentile)
-  const mag = new Float32Array(N);
+  // edges: Sobel magnitude on min(R,G,B), above max(30, its 90th percentile). The magnitude that decides is
+  // mag = fround(hypot(gx, gy) / 4) (0 on the border); Math.hypot is slow, so a sqrt estimate (within a relative EPS
+  // of mag, which is 16x its worst error) settles every pixel not near the percentile or the threshold, and mag is
+  // computed only for those near it: the same edges as computing mag everywhere.
+  const gxs = new Float64Array(N), gys = new Float64Array(N), est = new Float64Array(N), EPS = 1e-6;
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
-      const p = (dx: number, dy: number) => lo[(y + dy) * w + x + dx];
-      const gx = p(1, -1) + 2 * p(1, 0) + p(1, 1) - p(-1, -1) - 2 * p(-1, 0) - p(-1, 1);
-      const gy = p(-1, 1) + 2 * p(0, 1) + p(1, 1) - p(-1, -1) - 2 * p(0, -1) - p(1, -1);
-      mag[y * w + x] = Math.hypot(gx, gy) / 4;
+      const u = (y - 1) * w + x, c = y * w + x, d = (y + 1) * w + x;
+      const gx = lo[u + 1] + 2 * lo[c + 1] + lo[d + 1] - lo[u - 1] - 2 * lo[c - 1] - lo[d - 1];
+      const gy = lo[d - 1] + 2 * lo[d] + lo[d + 1] - lo[u - 1] - 2 * lo[u] - lo[u + 1];
+      gxs[c] = gx; gys[c] = gy; est[c] = Math.sqrt(gx * gx + gy * gy) / 4;
     }
   }
-  const sorted = Float32Array.from(mag).sort();
-  const et = Math.max(30, sorted[Math.floor(N * 0.9)]);
-  const edges = Uint8Array.from(mag, (v) => +(v > et));
-  const masks = [local, local.map((v, i) => v & (1 - edges[i]))]; // uncut and cut along edges
+  const mag = (i: number) => Math.fround(Math.hypot(gxs[i], gys[i]) / 4);
+  // the 90th percentile of mag: it lies within EPS of the estimate's; below the candidates' range all mag are smaller
+  const k = Math.floor(N * 0.9), a = select(est, k), lo0 = (a * (1 - EPS)) / (1 + EPS), hi0 = (a * (1 + EPS)) / (1 - EPS);
+  const near: number[] = [];
+  let below = 0;
+  for (let i = 0; i < N; i++) {
+    if (est[i] < lo0) below++;
+    else if (est[i] <= hi0) near.push(mag(i));
+  }
+  let p90: number;
+  if (k - below >= 0 && k - below < near.length) p90 = select(near, k - below);
+  else { const all = new Float32Array(N); for (let i = 0; i < N; i++) all[i] = mag(i); p90 = select(all, k); } // cannot happen; kept exact anyway
+  const et = Math.max(30, p90);
+  const edges = new Uint8Array(N), cut = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    const e = est[i];
+    edges[i] = e * (1 - EPS) > et ? 1 : e * (1 + EPS) <= et ? 0 : +(mag(i) > et);
+    cut[i] = local[i] & (1 - edges[i]);
+  }
+  const masks = [local, cut]; // uncut and cut along edges
 
   const minSize = Math.max(150, 0.001 * N);
   // components of a mask: pixel lists
@@ -154,9 +180,11 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }): Pt[][] {
         const p = st.pop()!;
         px.push(p);
         const x = p % w;
-        for (const q of [x < w - 1 ? p + 1 : -1, x > 0 ? p - 1 : -1, p + w < N ? p + w : -1, p - w]) {
-          if (q >= 0 && m[q] && !seen[q]) { seen[q] = 1; st.push(q); }
-        }
+        // right, left, down, up (this order sets the pixel order, and so the sums downstream)
+        if (x < w - 1 && m[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; st.push(p + 1); }
+        if (x > 0 && m[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; st.push(p - 1); }
+        if (p + w < N && m[p + w] && !seen[p + w]) { seen[p + w] = 1; st.push(p + w); }
+        if (p - w >= 0 && m[p - w] && !seen[p - w]) { seen[p - w] = 1; st.push(p - w); }
       }
       if (px.length >= minSize) out.push(px);
     }
@@ -181,12 +209,15 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }): Pt[][] {
     return hit / n;
   };
   // geometry of a pixel set (work px): quad, fill, aspect, white share
+  const mark = new Uint8Array(N); // the pixel set of `shape`, cleared after each use (out of range reads as not set)
   const shape = (px: number[]) => {
-    const set = new Set(px), edge: Pt[] = [];
+    const edge: Pt[] = [];
+    for (const p of px) mark[p] = 1;
     for (const p of px) {
       const x = p % w, y = (p - x) / w;
-      if (!set.has(p + 1) || !set.has(p - 1) || !set.has(p + w) || !set.has(p - w)) edge.push([x + 0.5, y + 0.5]);
+      if (!mark[p + 1] || !mark[p - 1] || !mark[p + w] || !mark[p - w]) edge.push([x + 0.5, y + 0.5]);
     }
+    for (const p of px) mark[p] = 0;
     const hull = convexHull(edge);
     const rect = minAreaRect(hull);
     let quad = rect.corners.map((rc) => hull.reduce((m, p) => (Math.hypot(p[0] - rc[0], p[1] - rc[1]) < Math.hypot(m[0] - rc[0], m[1] - rc[1]) ? p : m)));
@@ -246,10 +277,13 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }): Pt[][] {
       // The parts count only when the cut runs along a seam: where two parts meet, the median brightness is under
       // 92% of the blob's (a lit gap between touching cards is still darker than card white). A big single card has
       // no seam: its cut crosses card white and maybe a symbol.
-      const of = new Map<number, number>();
-      px.forEach((p, i) => of.set(p, own[i]));
+      const of = new Int32Array(N + 2 * w).fill(-1), O = w; // part per pixel, offset by a row so p - w is in range
+      px.forEach((p, i) => (of[p + O] = own[i]));
       const meetV: number[] = [];
-      for (const p of px) if ([p + 1, p - 1, p + w, p - w].some((q) => of.has(q) && of.get(q) !== of.get(p))) meetV.push(lo[p]);
+      for (const p of px) {
+        const o = of[p + O], d = (q: number) => q >= -w && q < N + w && of[q + O] >= 0 && of[q + O] !== o;
+        if (d(p + 1) || d(p - 1) || d(p + w) || d(p - w)) meetV.push(lo[p]);
+      }
       const med = (v: number[]) => v.sort((a, b) => a - b)[v.length >> 1];
       const seam = meetV.length ? med(meetV) / med(px.map((p) => lo[p])) : 1;
       if (seam >= 0.92) continue;

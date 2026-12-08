@@ -3,7 +3,7 @@
 // art) or across it (other decks), so the stripe test checks both directions.
 import type { Shade } from './photo.ts';
 
-const vals = (s: Shade) => [...s.v].filter((v) => !Number.isNaN(v));
+const vals = (s: Shade) => { const out: number[] = []; for (let i = 0; i < s.v.length; i++) if (!Number.isNaN(s.v[i])) out.push(s.v[i]); return out; };
 const mean = (a: number[]) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 1);
 const median = (a: number[]) => { if (!a.length) return 1; const b = [...a].sort((x, y) => x - y); return b[b.length >> 1]; };
 // per position along x: fn over that column's interior pixels. A smudge covers a few columns, so the median over

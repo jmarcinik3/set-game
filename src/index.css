@@ -3,17 +3,24 @@
   font-family: system-ui, sans-serif;
   /* Card stock night (dark) and Card stock (light, below): cream card, the SET inks */
   --bg: #1b1824; --surface: #23202d; --control: #2b2736; --line: #4a4458; --text: #efeadb; --muted: #b3ab9a;
-  --accent: #b49aff; --focus: #ff8a96; --sel-bg: #2f2748; --hl: #e0b84a; --hl-bg: #3a3016; --shadow: #000a; --error: #ff7a85;
-  --seg-line: rgba(239, 234, 219, 0.22); --seg-on: #3a2f5c; --seg-on-text: #e2d7ff; --seg-off-text: #b3ab9a;
+  --accent: #b49aff; --focus: var(--accent); --sel-bg: #2f2748; --hl: #e0b84a; --hl-bg: #3a3016; --shadow: #000a; --error: var(--conf-lo);
+  --seg-line: var(--ctl-line); --icon-edge: #fff; --seg-on: #3a2f5c; --seg-on-text: #e2d7ff; --seg-off-text: #b3ab9a;
   --conf-hi: #6fd49b; --conf-med: #e0b84a; --conf-lo: #ff8a8a;
+  --ink-0: #ff6b7d; --ink-1: #4fd08f; --ink-2: #a98bff; /* colour words: lighter inks to read on dark */
+  --ctl: 34px; --r: 8px; --disabled: 0.45; /* icon button size, control corner radius, disabled controls */
+  --ctl-line: #7a7290; /* control borders: 3:1 on the panels */
 }
 :root[data-theme='light'] {
   color-scheme: light;
-  --bg: #efeadb; --surface: #fbf9f2; --control: #f3efe2; --line: #d3ccb6; --text: #2a2433; --muted: #6d6556;
-  --accent: #6f3fd1; --focus: #d6293e; --sel-bg: #e9e0fb; --hl: #b88a00; --hl-bg: #fff1c2; --shadow: #0003; --error: #c62f3e;
-  --seg-line: rgba(0, 0, 0, 0.2); --seg-on: #e9e0fb; --seg-on-text: #4b2aa8; --seg-off-text: #5e5848;
-  --conf-hi: #128a48; --conf-med: #a16207; --conf-lo: #c62828;
+  --bg: #efeadb; --surface: #fbf9f2; --control: #f3efe2; --line: #958c73; --text: #2a2433; --muted: #6d6556;
+  --accent: #6f3fd1; --focus: var(--accent); --sel-bg: #e9e0fb; --hl: #8a6100; --hl-bg: #fff1c2; --shadow: #0003; --error: var(--conf-lo);
+  --seg-line: var(--ctl-line); --icon-edge: var(--text); --seg-on: #e9e0fb; --seg-on-text: #4b2aa8; --seg-off-text: #5e5848;
+  --conf-hi: #0b6b41; --conf-med: #8a5a00; --conf-lo: #c62828;
+  --ink-0: #b8232f; --ink-1: #0b6b41; --ink-2: #6f3fd1; /* the card inks, red and green darker for text */
+  --ctl-line: #7d7460; /* 4:1 on the controls */
 }
+/* light theme: the cream card faces would blend into the cream page */
+:root[data-theme='light'] .set-card { filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.25)); }
 
 body {
   margin: 0;
@@ -42,14 +49,16 @@ button {
 .app-bar {
   display: flex;
   align-items: center;
-  gap: 24px;
-  padding: 8px 16px;
+  gap: clamp(8px, calc(16vw - 52px), 24px); /* 24px from ~475px wide, down to 8px on small phones */
+  padding: 8px max(clamp(12px, 4vw, 16px), calc((100% - 1500px) / 2 + 16px)); /* lines up with the page content, max 1500px */
   border-bottom: 1px solid var(--line);
   background: var(--surface);
 }
 .app-bar h1 {
   margin: 0;
-  font-size: 22px;
+  white-space: nowrap;
+  font-size: 18px;
+  font-weight: 600;
   color: var(--accent);
 }
 
@@ -74,8 +83,8 @@ button {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border: 1px solid GrayText;
-  border-radius: 6px;
+  border: 1px solid var(--ctl-line);
+  border-radius: var(--r);
   background: var(--control);
   color: var(--text);
   cursor: pointer;
@@ -84,12 +93,13 @@ button {
   border-color: var(--focus);
 }
 .palette button:disabled {
-  opacity: 0.45;
+  opacity: var(--disabled);
   cursor: default;
 }
 .palette button[aria-pressed='true'] {
   outline: 2px solid var(--accent);
 }
+.palette button.primary { border-color: var(--accent); background: var(--seg-on); color: var(--seg-on-text); font-weight: 600; }
 
 h2 {
   margin: 0 0 8px;
@@ -98,10 +108,6 @@ h2 {
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.06em;
-}
-.msg {
-  min-height: 1.4em;
-  margin: 8px 0;
 }
 .ok {
   color: var(--accent);
@@ -135,21 +141,19 @@ h2 {
 .pick:hover {
   border-color: color-mix(in srgb, var(--accent) 50%, transparent); /* a faint selection colour: hover previews a pick */
 }
-.pick.sel {
-  border-color: var(--accent);
-  background: var(--sel-bg);
-}
 .pick.hl {
   border-color: var(--hl);
   background: var(--hl-bg);
 }
+/* the answer: page text colour and sentence case, not a muted label */
 .status {
-  margin: 0 0 12px;
-  font-size: 20px;
+  margin: 0;
+  font-size: 22px;
   font-weight: 600;
-}
-.gap {
-  margin-top: 16px;
+  line-height: 1.2;
+  color: var(--text);
+  text-transform: none;
+  letter-spacing: 0;
 }
 .tray {
   display: grid;
@@ -168,32 +172,12 @@ h2 {
   display: grid;
   gap: 6px;
 }
-.sets li button {
-  display: flex;
-  gap: 4px;
-  width: 100%;
-  margin: 0;
-  padding: 6px;
-  border: 1px solid GrayText;
-  border-radius: 6px;
-  background: var(--control);
-  cursor: pointer;
-}
-.sets li button:hover,
-.sets li button:focus-visible {
-  border-color: var(--hl);
-}
 .sets li svg {
   width: 56px;
   height: auto;
   flex: none;
 }
 
-@media (max-width: 899px) {
-  .picker {
-    grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
-  }
-}
 
 /* photo input: preview with detected cards outlined */
 .photo .hint {
@@ -203,6 +187,18 @@ h2 {
 .photo-status {
   margin: 6px 0;
 }
+.photo-status:empty { margin: 0; }
+/* the picked cards, under the photo */
+.your-cards { margin-top: 10px; }
+/* a new photo is being read: the old one stays, dimmed */
+.photo.reading .shot, .photo.reading .view-head { opacity: 0.5; pointer-events: none; }
+.your-cards h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.your-cards .tray { grid-template-columns: repeat(auto-fill, var(--set-card)); gap: 4px; justify-content: space-between; padding: 6px; } /* columns spread to fill the width, gap at least 4px */ /* the set rows' card size and spacing */
+/* no padding or border here, so the cards sit 4px apart as in a set row; hover and the lit set show as an outline, which takes no room */
+.your-cards .tray .pick { padding: 0; border: 0; border-radius: 6px; } /* 6px: the card art's corner at 68px */
+.your-cards .tray .pick:hover { outline: 2px solid color-mix(in srgb, var(--accent) 50%, transparent); }
+.your-cards .tray .pick.hl { outline: 2px solid var(--hl); background: none; }
+.your-cards .tray .pick:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; } /* focus wins over hover and the lit set */
 .shot {
   position: relative;
   margin-top: 6px;
@@ -224,76 +220,70 @@ h2 {
   stroke-width: 4;
   vector-effect: non-scaling-stroke;
 }
-.shot .ok {
-  stroke: var(--accent);
-}
-.shot .bad {
-  stroke: var(--error);
-}
 
 /* filter panel: segmented rows per attribute (colour, number, shape, shading) and a search box */
 html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card width */
-.tool { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.tool { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
 .tool h3 { margin: 0; font-size: 14px; color: var(--muted); font-weight: 600; }
 .filter-tool { --lab: 64px; font-size: 13px; }
 .filter-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
-.clear-filters { margin: 0; height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
-.clear-filters:disabled { color: var(--muted); opacity: 0.5; cursor: default; }
+.clear-filters { margin: 0; height: 32px; padding: 0 10px; border: 1px solid var(--ctl-line); border-radius: var(--r); background: none; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.clear-filters:disabled { color: var(--muted); opacity: var(--disabled); cursor: default; }
 .segmented { display: inline-flex; border: 1px solid var(--seg-line); border-radius: 8px; overflow: hidden; }
-.segmented button { margin: 0; padding: 0 12px; height: 30px; display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--seg-off-text); font-size: 13px; cursor: pointer; }
+.segmented button { margin: 0; padding: 0 12px; height: 32px; display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--seg-off-text); font-size: 13px; cursor: pointer; }
 .segmented button + button { border-left: 1px solid var(--seg-line); }
 .segmented button:first-child { border-radius: 7px 0 0 7px; } /* end segments follow the group's corners, so a match outline does too */
 .segmented button:last-child { border-radius: 0 7px 7px 0; }
-.segmented button[aria-pressed='true'] { background: var(--seg-on); color: var(--seg-on-text); }
 .segmented button:focus-visible { outline-offset: -2px; }
-.segmented button.implied { box-shadow: inset 0 0 0 1px currentColor; }
-.segmented mark { background: none; color: inherit; font-weight: 700; text-decoration: underline 2px; text-underline-offset: 2px; }
 .filter-rows { display: grid; grid-template-columns: var(--lab) 1fr; gap: 6px 10px; align-items: center; color: var(--muted); }
 .filter-rows .filter-line { display: grid; grid-template-columns: subgrid; grid-column: span 2; align-items: center; }
 .filter-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .filter-rows .segmented { display: inline-grid; grid-template-columns: repeat(3, 100px); justify-self: start; }
 .filter-rows .segmented button { justify-content: flex-start; text-align: left; padding: 0 10px; }
 .filter-rows .segmented button svg { flex: none; width: 22px; }
-.filter-rows .segmented button[aria-pressed='true'] .lab { font-weight: 700; }
 .search-row { display: grid; grid-template-columns: var(--lab) auto 1fr; gap: 6px 10px; align-items: center; margin-top: 8px; }
 .search-row .search { display: contents; color: var(--muted); }
-.search-row input { font: inherit; height: 30px; box-sizing: border-box; width: calc(3 * 100px + 2px); padding: 0 8px; }
+.search-row .filter-hint { grid-column: 2 / -1; }
+.search-box { position: relative; display: block; }
+.search-box .search-clear { position: absolute; top: 0; right: 0; bottom: 0; width: 32px; margin: 0; padding: 0; display: grid; place-items: center; border: 0; background: none; color: var(--muted); cursor: pointer; border-radius: var(--r); }
+.search-box .search-clear:hover, .search-box .search-clear:focus-visible { color: var(--text); }
+.search-box .search-clear svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.search-row input::-webkit-search-cancel-button { display: none; } /* our own x, in every browser */
+.search-row input { font: inherit; height: 32px; box-sizing: border-box; width: calc(3 * 100px + 2px); padding: 0 32px 0 8px; border: 1px solid var(--ctl-line); border-radius: var(--r); background: var(--control); color: var(--text); }
 .filter-hint { margin: 0; color: var(--muted); }
 @media (max-width: 600px) {
   /* two filter rows per line, icons only (names stay in aria-label and title) */
   .filter-rows { grid-template-columns: auto auto auto auto; column-gap: 8px; justify-content: start; }
+  /* picker filter: the left segments start where the search box starts, the right ones end where it ends */
+  .a-hand .filter-rows { grid-template-columns: var(--lab) minmax(0, 1fr) auto minmax(0, 1fr); column-gap: clamp(4px, calc(6vw - 15.2px), 10px); justify-content: stretch; } /* the gap narrows on small phones so the icons keep their 22px */
+  .a-hand .filter-rows .filter-line { display: contents; }
+  .a-hand .filter-rows .filter-row > .segmented { flex: 1; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .a-hand .filter-rows .filter-line:nth-child(even) > :first-child { justify-self: end; }
   .filter-rows .segmented { grid-template-columns: repeat(3, 32px); }
   .filter-rows .segmented button { justify-content: center; padding: 0; }
   .filter-rows .segmented .lab { display: none; }
   .search-row { grid-template-columns: var(--lab) 1fr; }
   .search-row input { width: 100%; }
-  .search-row .filter-hint { grid-column: 2; }
 }
 
 /* picker grid with icon headers (row icons in the 48px first column, column icons on top) */
 .grid9 .head { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 4px; padding: 2px; color: var(--muted); }
 .grid9 .head.row { justify-content: flex-start; padding-left: 5px; } /* icons flush with the panels */
 .grid9 .sticky { position: sticky; top: 0; z-index: 2; background: var(--bg); }
-.grid9 .corner.flip { display: grid; justify-items: end; align-items: center; padding-right: 5px; z-index: 3; color: var(--muted); cursor: help; }
-.grid9 .corner.flip[data-tip]:hover::after, .grid9 .corner.flip[data-tip]:focus-visible::after {
-  content: attr(data-tip); position: absolute; left: 0; top: calc(100% + 4px); width: max-content; max-width: 220px; padding: 4px 8px;
-  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 12px; line-height: 1.3; pointer-events: none; z-index: 10;
-}
-.theme-icon { width: 18px; height: 18px; display: block; }
+.theme-icon { width: 20px; height: 20px; display: block; }
 
 /* drag-select, photo outlines (tap to correct) and hover card */
 .picker.paint { user-select: none; }
 .shot svg.edit { cursor: crosshair; } /* tap outside the outlines: find a missed card */
 .shot svg.edit polygon { fill: transparent; cursor: pointer; }
 .shot polygon { fill: transparent; pointer-events: all; }
-.shot polygon:hover { stroke: var(--focus); }
-.photo-tip { position: fixed; z-index: 40; display: grid; justify-items: center; gap: 4px; width: 120px; padding: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 6px 18px var(--shadow); pointer-events: none; text-align: center; line-height: 1.2; }
+.photo-tip { position: fixed; z-index: 40; display: grid; justify-items: center; gap: 4px; width: max-content; max-width: 160px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 6px 18px var(--shadow); pointer-events: none; text-align: center; line-height: 1.2; }
 .photo-tip small { color: var(--muted); font-size: 12px; }
 
 /* photo correction panel and confidence */
-.shot polygon.fixed { stroke: var(--focus); }
-.shot polygon.editing { stroke: var(--hl); stroke-width: 6; }
-.fix-panel { margin-top: 10px; }
+.fix-panel { margin: 10px 0 0; padding: 10px 0 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; --lab: 64px; font-size: 13px; }
+.fix-panel .filter-head .clear-filters { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; }
+.fix-panel .filter-head .clear-filters svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .fix-panel h3 { font-size: 14px; }
 .fix-panel .filter-head .clear-filters { margin-left: auto; } /* stays right when the pager and heading are hidden */
 /* the result panel is narrow: one row per attribute, icon-only segments (names stay in aria-label and title) */
@@ -303,90 +293,90 @@ html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card
 .fix-panel .filter-rows .segmented button { justify-content: center; padding: 0; }
 .fix-panel .filter-rows .segmented .lab { display: none; }
 .conf-cell { align-self: center; font-size: 12px; font-variant-numeric: tabular-nums; }
-.conf-cell, .conf dd { font-weight: 600; }
-.conf-cell.ok, .conf dd.ok { color: var(--conf-hi); }
-.conf-cell.warn, .conf dd.warn { color: var(--conf-med); }
-.conf-cell.error, .conf dd.error { color: var(--conf-lo); }
+.conf-cell { font-weight: 600; }
+.conf-cell.ok { color: var(--conf-hi); }
+.conf-cell.warn { color: var(--conf-med); }
+.conf-cell.error { color: var(--conf-lo); }
 .conf-cell.edited { color: var(--focus); font-style: italic; }
 .fix-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
-.fix-foot small { color: var(--muted); }
-.conf { display: grid; gap: 1px; width: 100%; margin: 2px 0 0; font-size: 11px; }
-.conf div { display: flex; justify-content: space-between; gap: 4px; }
-.conf dt { color: var(--muted); }
-.conf dd { margin: 0; font-variant-numeric: tabular-nums; }
+.fix-actions { flex: none; display: flex; gap: 6px; } /* beside the crop: four icon buttons */
+.fix-actions button { width: 40px; height: 36px; padding: 0; display: grid; place-items: center; }
+.fix-actions svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.fix-foot small { flex-basis: 100%; color: var(--muted); }
 
 /* sleeker results panel */
-.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-.panel-head .status { margin: 0; font-size: 26px; line-height: 1.2; }
-.panel-head .status small { font-size: 14px; font-weight: 400; color: var(--muted); }
 .iconbar { display: flex; gap: 2px; }
-.iconbar button { display: grid; place-items: center; width: 34px; height: 34px; margin: 0; padding: 0; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--text); cursor: pointer; }
-.iconbar button:hover:not(:disabled) { border-color: var(--line); background: var(--control); }
+.iconbar button { display: grid; place-items: center; width: var(--ctl); height: var(--ctl); margin: 0; padding: 0; border: 1px solid transparent; border-radius: var(--r); background: none; color: var(--text); cursor: pointer; }
+.iconbar button:hover:not(:disabled) { border-color: var(--focus); background: var(--control); }
+/* hover: the accent border, as on every other button */
+.icon-toggle:hover:not(:disabled), .chip-btn:hover, .clear-filters:hover:not(:disabled), .fix-pager button:hover:not(:disabled) { border-color: var(--focus); }
+.segmented button:hover:not([aria-pressed='true']) { color: var(--seg-on-text); background: color-mix(in srgb, var(--seg-on) 45%, transparent); }
 .iconbar button[aria-pressed='true'] { border-color: var(--accent); color: var(--accent); }
-.iconbar button:disabled { opacity: 0.35; cursor: default; }
+.iconbar button:disabled { opacity: var(--disabled); cursor: default; }
 .iconbar svg, .drop-icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.dropzone { display: grid; justify-items: center; gap: 8px; padding: 28px 16px; border: 2px dashed var(--line); border-radius: 12px; text-align: center; }
+.dropzone { display: grid; justify-items: center; gap: 8px; padding: 20px 16px; border: 1px dashed var(--ctl-line); border-radius: 10px; text-align: center; }
 .dropzone.over { border-color: var(--accent); background: var(--sel-bg); }
 .dropzone p { margin: 0; font-weight: 600; }
 .dropzone .drop-icon { width: 40px; height: 40px; color: var(--muted); }
-.view-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
-.photo-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: 13px; color: var(--muted); }
-.chip-btn { margin: 0; padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--control); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.view-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+.chip-btn { margin: 0; padding: 2px 10px; border: 1px solid var(--ctl-line); border-radius: 999px; background: var(--control); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
 .chip-btn.warn { border-color: var(--conf-med); color: var(--conf-med); }
-.shot polygon.unsure { stroke: var(--conf-med); }
-.shot polygon.lit { stroke: var(--hl); stroke-width: 7; }
+.chip-btn.error { border-color: var(--conf-lo); color: var(--conf-lo); }
+.chip-btn.done { border-color: transparent; background: none; color: var(--conf-hi); cursor: default; }
 
 /* sets visibility options */
 .sets-head { display: flex; align-items: center; gap: 8px; }
 .sets-head h2 { margin: 0; }
 .sets-head + .sets { margin-top: 8px; }
-.icon-toggle { display: grid; place-items: center; width: 32px; height: 32px; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--muted); cursor: pointer; }
+.icon-toggle { display: grid; place-items: center; width: var(--ctl); height: var(--ctl); margin: 0; padding: 0; border: 1px solid transparent; /* like the iconbar: a border on hover */ border-radius: var(--r); background: none; color: var(--muted); cursor: pointer; }
 .icon-toggle[aria-pressed='true'] { color: var(--accent); border-color: var(--accent); }
-.icon-toggle svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-.card-q { display: grid; place-items: center; width: 56px; flex: none; aspect-ratio: 2 / 3; border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); font-weight: 700; }
-.shot polygon.checked { stroke: var(--conf-hi); stroke-width: 5; }
+.icon-toggle svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.set-row .show-in-photo { align-self: center; margin-left: 4px; }
+.sets li .icon-toggle svg { width: 20px; height: 20px; } /* not a card: beats `.sets li svg` */
+.card-q { display: grid; place-items: center; width: 56px; flex: none; aspect-ratio: 2 / 3; border: 1px solid var(--ctl-line); border-radius: 6px; color: var(--muted); font-weight: 700; }
 
 .sets-tools { display: flex; gap: 6px; margin-left: auto; }
-.icon-toggle:disabled { opacity: 0.35; cursor: default; }
+.icon-toggle:disabled { opacity: var(--disabled); cursor: default; }
 .sets-head { flex-wrap: wrap; }
 
 /* tap a card to reveal it */
-.sets .set-row { display: flex; gap: 4px; padding: 6px; border: 1px solid GrayText; border-radius: 6px; background: var(--control); }
-.sets .set-row:focus-visible { border-color: var(--hl); }
-.sets .set-row button.card-q { display: grid; width: 56px; margin: 0; padding: 0; border: 1px dashed var(--line); border-radius: 6px; background: none; font: inherit; font-weight: 700; color: var(--muted); cursor: pointer; }
-.sets .set-row button.card-q:hover, .sets .set-row button.card-q:focus-visible { border-color: var(--hl); border-style: solid; color: var(--accent); }
-
-/* pack sets side by side when they fit */
-.sets:has(.set-row) { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 24px; }
+.sets .set-row { display: flex; gap: 4px; padding: 6px; border-radius: 6px; background: var(--control); }
+.sets .set-row button.card-q { display: grid; width: 56px; margin: 0; padding: 0; border: 1px solid var(--ctl-line); border-radius: 6px; background: none; font: inherit; font-weight: 700; color: var(--muted); cursor: pointer; }
+.sets .set-row button.card-q:hover, .sets .set-row button.card-q:focus-visible { border-color: var(--focus); color: var(--accent); }
 .fix-crop { height: auto; border-radius: 4px; box-shadow: 0 0 0 1px var(--line); }
-/* set cards at the size of the 81-card grid cards (68 px at the current window, cards flush with the panels) */
-.sets li svg, .card-q, .sets .set-row button.card-q { width: 68px; }
+/* set cards: 68 px (--set-card); the Your cards tray under the photo uses the same card size */
+:root { --set-card: clamp(60px, calc((100vw - 88px) / 4), 68px); } /* 68px, shrinking on small phones so three cards and the camera fit one row */
+.sets li svg, .card-q, .sets .set-row button.card-q { width: var(--set-card); }
 
 /* outline colours (Confidence) and how a lit set stands out (other outlines and cards fade). Page colours plus neutrals only; `--ol-*` per state, later states win. */
 .shot { --ol-white: #fff; --ol-halo: #000; }
 :root[data-theme='light'] .shot { --ol-white: #000; --ol-halo: #fff; } /* "white/black": the page text's contrast side */
-:root .shot { --ol-ok: var(--conf-hi); --ol-unsure: var(--conf-med); --ol-bad: var(--conf-lo); --ol-checked: var(--conf-hi); --ol-fixed: var(--conf-hi); --ol-hover: var(--text); --ol-edit: var(--text); --ol-lit: var(--ol-white); }
+:root .shot { --ol-ok: var(--conf-hi); --ol-unsure: var(--conf-med); --ol-bad: var(--conf-lo); --ol-checked: var(--conf-hi); --ol-fixed: var(--conf-hi); --ol-hover: var(--focus); --ol-edit: var(--focus); --ol-lit: var(--ol-white); }
 .shot svg polygon.ok { stroke: var(--ol-ok); }
 .shot svg polygon.bad { stroke: var(--ol-bad); }
 .shot svg polygon.unsure { stroke: var(--ol-unsure); }
 .shot svg polygon.checked { stroke: var(--ol-checked); stroke-width: 5; }
 .shot svg polygon.fixed { stroke: var(--ol-fixed); stroke-width: 5; }
-.shot svg polygon:hover { stroke: var(--ol-hover); }
+.shot svg polygon:hover, .shot svg polygon:focus-visible { stroke: var(--ol-hover); }
+.shot svg polygon:focus-visible { stroke-width: 7; outline: none; } /* focus: wider too, not only a colour */
+.shot svg polygon:focus-visible { --sw: 7px; }
 .shot svg polygon.editing { stroke: var(--ol-edit); stroke-width: 6; }
 .shot svg polygon.lit { stroke: var(--ol-lit); stroke-width: 7; }
 .shot svg:has(.lit) polygon:not(.lit) { stroke-opacity: 0.3; }
 .shot svg polygon.lit { filter: drop-shadow(0 0 3px var(--ol-halo)); }
 .shot svg:has(.lit) polygon:not(.lit) { fill: var(--bg); fill-opacity: 0.7; }
+/* the card in the correction panel stands out the same way; a hovered set (.lit) wins */
+.shot svg:has(.editing):not(:has(.lit)) polygon:not(.editing) { stroke-opacity: 0.3; fill: var(--bg); fill-opacity: 0.7; }
 
 /* previous / next card in the correction panel */
 .fix-pager { display: flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
-.fix-pager button { min-width: 28px; height: 28px; margin: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--control); color: var(--text); font: inherit; cursor: pointer; }
-.fix-pager button:disabled { opacity: 0.5; cursor: default; }
+.fix-pager button { display: grid; place-items: center; width: 34px; height: 34px; margin: 0; padding: 0; border: 1px solid var(--ctl-line); border-radius: var(--r); background: none; color: var(--text); cursor: pointer; } /* as the close button */
+.fix-pager button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.fix-pager button:disabled { opacity: var(--disabled); cursor: default; }
 .fix-pager.head { order: -1; }
 .fix-pager.head + h3 { flex: 1; }
 .fix-pager span { text-align: center; font-variant-numeric: tabular-nums; } /* the arrows stay put as the number grows */
 .fix-panel .conf-cell { min-width: 7ch; text-align: left; } /* as wide as "Medium": the buttons stay put, ratings line up on the left */
-.fix-panel { --focus: var(--accent); } /* focus ring in the accent purple, not the red */
 /* thin black edge outside every outline (see the mask in PhotoPicker): 1px wider on each side, per outline width */
 .shot svg polygon { --sw: 4px; }
 .shot svg polygon:is(.checked, .fixed) { --sw: 5px; }
@@ -395,35 +385,235 @@ html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card
 .shot svg .edge { pointer-events: none; }
 .shot svg .edge polygon { stroke: #000 !important; stroke-width: calc(var(--sw) + 2px) !important; fill: none !important; filter: none !important; }
 
-/* card navigation options (floating button) */
 
-/* manual picker: a foldable section */
-.by-hand > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; margin-bottom: 10px; }
-.by-hand > summary::-webkit-details-marker { display: none; }
-.by-hand > summary::before { content: ''; width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform 0.15s; }
-.by-hand[open] > summary::before { transform: rotate(45deg); }
-.by-hand > summary h2 { margin: 0; }
-.by-hand > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
-
-/* toast: short alert at the bottom centre (portal to body) */
-.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: calc(100vw - 32px); padding: 10px 16px; border: 1px solid var(--line); border-left: 4px solid var(--hl); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: 0 4px 16px var(--shadow); animation: toast-in 0.2s ease-out; }
+/* toast: one line at the bottom centre, as wide as its text (portal to body, inside an always-mounted live region) */
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: max-content; max-width: calc(100vw - 24px); padding: 8px 8px 8px 14px; border: 1px solid var(--line); border-left: 3px solid var(--hl); border-radius: 10px; background: var(--surface); color: var(--text); font-size: 14px; box-shadow: 0 4px 16px var(--shadow); animation: toast-in 0.2s ease-out; }
+.toast:not(:has(.chip-btn)) { padding-right: 14px; }
+.toast span { overflow: hidden; text-overflow: ellipsis; }
+.toast .chip-btn { flex: none; }
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 8px); } }
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
 
-/* undo / redo / clear in the photo box: right of the Photo/Cards switch, or above the drop zone */
-.photo-tools { display: flex; justify-content: flex-end; margin-left: auto; }
-.photo > .photo-tools { margin-bottom: 6px; }
+/* new photo buttons, right of the Photo/Picked switch */
+.photo-tools { display: flex; gap: 2px; margin-left: auto; } /* Undo / Redo, the new-photo buttons, then the trash: one even 2px step, as inside an .iconbar; at the right, above the photo */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; min-width: 0; }
 /* outlines of cards not in your cards: dashed */
 .shot svg polygon.unpicked { stroke-dasharray: 10 6; } /* the black edge copy too */
+.shot svg polygon.unsure { stroke-dasharray: 1 8; stroke-linecap: round; } /* dotted: not only a colour tells unsure apart */
 
-/* Solver: three columns on wide screens (photo | picker | sets, status above the photo; sets stay in view);
-   one column on phones: status, photo, sets, picker */
-.solver { display: grid; gap: 16px; align-items: start; grid-template-columns: minmax(0, 1fr); grid-template-areas: 'head' 'photo' 'sets' 'hand'; }
+/* Solver: one column on phones (tabs pick what shows); from 900px see the two-column layout further down */
+.solver { display: grid; gap: 16px; align-items: start; grid-template-columns: minmax(0, 1fr); grid-template-areas: 'photo' 'sets' 'hand'; }
 .solver .box { min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
-.solver .a-head .panel-head { margin: 0; }
 .solver .a-hand { background: none; border: 0; padding: 0; }
-.a-photo { grid-area: photo; } .a-head { grid-area: head; } .a-sets { grid-area: sets; } .a-hand { grid-area: hand; }
+.a-photo { grid-area: photo; } .a-sets { grid-area: sets; } .a-hand { grid-area: hand; }
+@media (max-width: 899px) { .solver { grid-template-areas: none; } .solver .box, .solver .input-tabs { grid-area: auto; } } /* one tab at a time, stacked from the top: no empty rows (and gaps) above the Sets */
 @media (min-width: 900px) {
-  .solver { grid-template-columns: 340px minmax(0, 1fr) 300px; grid-template-areas: 'head hand sets' 'photo hand sets' '. hand sets'; grid-template-rows: auto auto 1fr; }
-  .solver .a-sets { position: sticky; top: 8px; max-height: calc(100vh - 16px); overflow: auto; }
+  .solver .a-hand { padding-top: 12px; } /* "Pick cards by hand" lines up with the boxes' contents */
+  .solver .sets-empty { border-color: transparent; background: none; } /* an empty column, not an empty box */
 }
+
+/* phones and tablets: bottom nav between the cards (photo + picker) and the sets */
+.app-nav { display: none; }
+@media (max-width: 899px) {
+  /* the nav: 48px buttons, plus the phone's home-bar inset less 12px (it may overlap the bar's lower edge), at least 4px */
+  :root { --nav-pad: max(4px, calc(env(safe-area-inset-bottom) - 12px)); --float-bottom: calc(60px + var(--nav-pad)); } /* floating panels sit above the nav */
+  body { padding-bottom: calc(56px + var(--nav-pad)); }
+  html { scroll-padding-bottom: calc(60px + var(--nav-pad)); } /* focus and scrollIntoView keep clear of the nav */
+  .solver .off { display: none; } /* sections not on this tab (TABS in Solver) */
+  .solver > .input-tabs { grid-area: auto; }
+  .solver > .box { grid-area: auto; } /* boxes flow in page order: a hidden box leaves no empty row (and no double gap) */
+  .app-nav { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; padding-bottom: var(--nav-pad); border-top: 1px solid var(--line); background: var(--surface); }
+  .app-nav button { flex: 1; margin: 0; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; position: relative; padding: 0; -webkit-tap-highlight-color: transparent; } /* no padding: the icon keeps its 24px, matching the .nav-ink copy */
+  .app-nav button:focus-visible { outline-offset: -4px; }
+  .toast { bottom: calc(64px + var(--nav-pad)); } /* above the nav */
+  /* the current page's colour comes from .nav-ink (below), so it can slide */
+  .app-nav .badge { position: absolute; top: 2px; left: calc(50% + 8px); min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box; border-radius: 9px; background: var(--accent); color: var(--bg); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+  .app-nav svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+}
+
+/* touch screens: tap targets of at least 40px */
+@media (pointer: coarse) {
+  .iconbar button, .icon-toggle { width: 40px; height: 40px; }
+  .fix-pager button { width: 40px; height: 40px; }
+  .clear-filters { height: 40px; padding: 0 12px; }
+  .fix-panel .filter-head .clear-filters { width: 40px; height: 40px; }
+  .segmented button { height: 40px; }
+  .search-row input { height: 40px; }
+  .chip-btn { min-height: 40px; }
+}
+
+/* phones: a compact drop zone, no big icon */
+@media (max-width: 600px) {
+  .app-bar .palette button { min-width: 40px; height: 40px; padding: 0 8px; }
+  .dropzone { padding: 14px 12px; }
+  .dropzone .drop-icon { display: none; }
+}
+
+/* desktop webcam dialog */
+.webcam-back { position: fixed; inset: 0; z-index: 55; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, 0.6); }
+.webcam { display: grid; gap: 10px; width: min(720px, 100%); max-height: calc(100vh - 32px); box-sizing: border-box; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: 0 6px 24px var(--shadow); }
+.webcam video { width: 100%; max-height: 70vh; border-radius: 6px; background: #000; object-fit: contain; transform: scaleX(-1); } /* a mirror, as webcams show; the photo is not mirrored */
+.webcam:focus { outline: none; }
+.webcam .palette { justify-content: flex-end; }
+
+/* tour: the step numbers along the card's top (Tour.tsx) */
+.tour-steps { display: flex; gap: 2px; width: max-content; margin: 0 0 8px; padding: 2px; list-style: none; border-radius: 999px; background: var(--control); box-shadow: inset 0 0 0 1px var(--line); }
+.tour-steps button { position: relative; min-width: 24px; height: 24px; margin: 0; padding: 0 6px; border: 0; border-radius: 999px; background: none; color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; line-height: 1; cursor: pointer; }
+.tour-steps button:hover { color: var(--text); }
+.tour-steps button[aria-current='step'] { background: var(--accent); color: var(--bg); }
+.tour-steps button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+@media (pointer: coarse) { .tour-steps button::after { content: ''; position: absolute; inset: -8px -1px; } } /* a 40px tap area */
+/* a photo being read: shown at once, outlines fill in as cards are read; no clicks until it is done */
+.shot.busy svg, .shot.busy polygon { pointer-events: none; cursor: progress; }
+.shot.busy { cursor: progress; }
+.shot svg polygon.waiting { stroke: var(--ol-white); stroke-opacity: 0.7; stroke-dasharray: 6 6; }
+
+/* segment states: .hand = in the filter (clicked or typed), .search = fits the search; typed letters bold + underlined */
+.segmented mark { background: none; color: inherit; }
+.segmented button { position: relative; }
+.segmented button.hand .lab { font-weight: 700; } /* chosen: always bold */
+.segmented button.hand { background: var(--seg-on); color: var(--seg-on-text); }
+.segmented button.search { background: var(--seg-on); } /* fits the search: the chosen fill, bold, the chosen text colour */
+.filter-rows .segmented button.search .lab { font-weight: 700; }
+.segmented button.search { color: var(--seg-on-text); }
+.segmented mark { font-weight: 700; text-decoration: underline 2px; text-underline-offset: 2px; }
+
+/* the photo or the picker in the wide column (Add a photo / Pick by hand tabs) */
+.side { display: contents; } .input-tabs { grid-area: top; justify-self: start; }
+.solver .off-input { display: none; }
+.solver .a-mine .your-cards { margin-top: 0; }
+
+/* from 900px: the photo or the picker in the wide column; Your cards above the sets in a side column that grows with the window.
+   The side spans a 1fr row, so its height does not push the left rows apart. */
+@media (min-width: 900px) {
+  .solver { --pick: minmax(0, 72px); grid-template-columns: minmax(0, 1fr) clamp(340px, 30vw, 460px); grid-template-areas: 'top side' 'main side' '. side'; grid-template-rows: auto auto 1fr; }
+  .solver .side { grid-area: side; display: flex; flex-direction: column; gap: 16px; min-width: 0; position: sticky; top: 8px; }
+  .solver .a-photo, .solver .a-hand { grid-area: main; }
+  .solver .side .a-sets { position: static; max-height: none; }
+}
+.mine-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.mine-head h3 { margin: 0; }
+/* the current page: one overline that slides to it; an accent copy of the labels and icons, clipped to the line's span, slides with it */
+.app-nav button[aria-current='page'] { font-weight: inherit; } /* same width in both copies */
+.app-nav .nav-line { position: absolute; top: -1px; height: 3px; left: calc(var(--i) * 100% / var(--n)); width: calc(100% / var(--n)); background: var(--accent); transition: left 0.35s ease; z-index: 1; pointer-events: none; }
+.app-nav .nav-ink { position: absolute; inset: 0 0 var(--nav-pad); display: flex; color: var(--accent); pointer-events: none; z-index: 1;
+  clip-path: inset(0 calc(100% - (var(--i) + 1) * 100% / var(--n)) 0 calc(var(--i) * 100% / var(--n))); transition: clip-path 0.35s ease; }
+.app-nav .nav-ink > span { flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .app-nav .nav-line, .app-nav .nav-ink { transition: none; } }
+
+.fix-label { display: none; }
+@media (min-width: 900px) {
+  .fix-panel { display: grid; gap: 8px 14px; align-items: start; }
+  .fix-panel .fix-foot { display: contents; }
+  .fix-panel > .filter-head { grid-area: head; margin: 0; } .fix-panel > .filter-rows { grid-area: rows; }
+  .fix-panel .fix-crop { grid-area: crop; } .fix-panel .fix-preview { grid-area: prev; } .fix-panel .fix-actions { grid-area: act; } .fix-panel .fix-hint { grid-area: hint; }
+}
+
+/* correction panel beside the photo (on the left) */
+@media (min-width: 900px) {
+  .shot-row { display: flex; gap: 14px; align-items: flex-start; }
+  .shot-row { flex-direction: row-reverse; }
+  .shot-row > .shot { flex: 1 1 0; min-width: 0; }
+  .shot-row > .fix-panel { flex: none; width: 320px; margin: 0; padding: 0; border-top: 0; position: sticky; top: 12px; }
+}
+
+/* labelled buttons in one row on desktop; bigger crop and preview (--pv) */
+@media (min-width: 900px) {
+  .fix-panel { --pv: 48px; }
+  .fix-panel .fix-crop, .fix-panel .fix-preview svg { width: var(--pv); height: auto; }
+  .fix-panel .fix-actions { display: grid; grid-template-columns: repeat(4, 1fr); flex-direction: row; width: 100%; }
+  .fix-panel .fix-actions button { width: auto; height: auto; padding: 6px 4px; gap: 2px; flex-direction: column; }
+  .fix-label { display: block; font-size: 12px; }
+}
+/* segments never squeeze; the panel grows to fit them and the photo beside it shrinks */
+@media (min-width: 900px) {
+  .fix-panel .filter-rows .segmented { flex: none; min-width: max-content; }
+  .fix-panel > .filter-rows { min-width: max-content; }
+  .shot-row > .fix-panel { width: auto; min-width: 320px; max-width: 70%; }
+  .shot-row > .shot { min-width: 160px; }
+}
+
+/* crop + preview above or left of the segment rows, side by side or stacked */
+@media (min-width: 900px) {
+  .fix-panel { --pv: var(--pv-rows); grid-template-columns: auto auto 1fr; grid-template-areas: 'head head head' 'crop prev rows' 'act act act' 'hint hint hint'; }
+}
+/* cards as tall as the four segment rows (4 x 34px + 3 x 6px gap); cards are 2:3 */
+.fix-panel { --pv-rows: calc((4 * 34px + 3 * 6px) * 2 / 3); }
+/* phones: the correction panel's grid (crop and preview stacked left of the rows) */
+@media (max-width: 899px) {
+  .fix-panel { display: grid; gap: 8px 10px; align-items: start; --pv: calc((4 * 34px + 3 * 6px) * 2 / 3); }
+  .fix-panel .fix-foot { display: contents; }
+  .fix-panel > .filter-head { grid-area: head; margin: 0; }
+  .fix-panel > .filter-rows { grid-area: rows; }
+  .fix-panel .fix-crop { grid-area: crop; }
+  .fix-panel .fix-preview { grid-area: prev; }
+  .fix-panel .fix-actions { grid-area: act; }
+  .fix-panel .fix-hint { grid-area: hint; }
+  .fix-panel .fix-crop, .fix-panel .fix-preview svg { width: var(--pv); height: auto; }
+  .fix-panel { grid-template-columns: auto 1fr; grid-template-areas: 'head head' 'crop rows' 'prev rows' 'act act' 'hint hint'; }
+}
+@media (max-width: 899px) {
+  /* C and D: the rows keep their width; the cards shrink to the space left */
+  .fix-panel { grid-template-columns: minmax(0, var(--pv)) max-content; }
+  .fix-panel .fix-crop, .fix-panel .fix-preview, .fix-panel .fix-preview svg { width: 100%; max-width: var(--pv); }
+  .fix-panel .filter-rows .segmented { min-width: max-content; }
+}
+/* phone D: each card is as tall as two segment rows (2 x 42px phone rows + 6px gap), so the pair matches the four rows */
+@media (max-width: 899px) {
+  .fix-panel { --pv: calc((2 * 42px + 6px) * 2 / 3); row-gap: 6px; column-gap: 4px; }
+}
+/* set rows: a bigger ?, the camera drawn as tall as it (path spans 16 of 24 units with its stroke: 23px glyph -> 34.5px svg),
+   and the camera button as wide as a card so its centre sits one card step (card + 4px gap) after the last card */
+.sets .set-row button.card-q { font-size: 32px; line-height: 1; }
+.sets .set-row .show-in-photo { width: var(--set-card, 56px); height: auto; align-self: stretch; margin-left: 0; }
+.sets li .show-in-photo svg { width: 34.5px; height: 34.5px; }
+/* correction panel: the confidence word takes only its own width, so the right edge is as tight as the left */
+.fix-panel .conf-cell { min-width: 0; }
+/* desktop: the photo's top lines up with the pager and close buttons */
+@media (min-width: 900px) { .shot-row > .shot { margin-top: 1px; } } /* the pager buttons sit 1px below the panel top */
+/* the panel's grid columns sit in the middle: spare width splits evenly, so the right edge doesn't look wider than the left */
+.fix-panel { justify-content: center; }
+/* correction panel: label column as wide as the longest label, labels right-aligned next to their segment controls */
+.fix-panel .filter-rows { grid-template-columns: max-content minmax(0, 1fr); column-gap: 6px; }
+.fix-panel .filter-line > span:first-child { text-align: right; }
+/* below 900px every correction-panel button is 40x40, like the segment, pager and close buttons */
+@media (max-width: 899px) { .fix-panel .fix-actions button { width: 40px; min-width: 40px; height: 40px; box-sizing: border-box; } }
+/* below 900px: the panel's columns and the action buttons spread to both edges, so they line up with the photo's sides */
+@media (max-width: 899px) {
+  .fix-panel { justify-content: space-between; }
+  .fix-panel .fix-actions { justify-content: flex-start; flex-wrap: nowrap; gap: 6px; } /* the buttons sit together on the left */
+}
+
+/* the panel beside the photo only when the photo box has room; under it, photo and panel share 440px */
+.photo { container: photo / inline-size; }
+/* A: beside only when the photo box has room for both (760px); else under the photo */
+@container photo (max-width: 759px) {
+  .shot-row { display: block; }
+  .shot-row > .fix-panel { width: auto; min-width: 0; max-width: none; position: static; margin: 10px 0 0; justify-content: space-between; }
+  .shot-row { max-width: 440px; }
+}
+@media (min-width: 900px) {
+  /* B: the panel floats over the photo's right side; the photo keeps the full width */
+  /* C: the panel may shrink; the cards shrink with the window (50px at 900, full size from ~1165) */
+}
+@media (max-width: 899px) {
+  /* D: photo and panel share a 440px maximum width, left-aligned */
+  .shot-row { max-width: 440px; }
+  /* E: the rows take the spare width; segment buttons grow */
+  /* F: everything packed on the left */
+}
+/* the photo's size caps: as wide as its column, and short enough to leave the panel and controls in view
+   (phones: under the app bar, tabs and nav; desktop: under the app bar and panel head). Width follows from the height cap via --ar. */
+.shot { --shot-max-h: calc(100svh - 260px); width: min(100%, calc(max(240px, var(--shot-max-h)) * var(--ar, 1.5))); }
+@media (min-width: 900px) { .shot { --shot-max-h: calc(100vh - 200px); } }
+.shot-row > .shot { flex: 0 1 auto; }
+/* the photo turns a quarter (clockwise) when it shows bigger that way in its space (data-rot, set in PhotoPicker).
+   .shot keeps the shown shape (--ard); .shot-in holds the photo and outlines at their own shape, rotated in place.
+   Clicks, taps and the tap-to-find point follow the rotation (getScreenCTM includes CSS transforms). */
+.shot { --ard: var(--ar, 1.5); aspect-ratio: var(--ard); container-type: size; width: min(100%, calc(max(240px, var(--shot-max-h)) * var(--ard))); }
+.shot-in { position: absolute; inset: 0; }
+.shot-in img { width: 100%; height: 100%; }
+.shot[data-rot] { --ard: calc(1 / var(--ar)); }
+.shot[data-rot] .shot-in { inset: auto; top: 0; left: 0; width: 100cqh; height: 100cqw; transform-origin: 0 0; transform: translateX(100cqw) rotate(90deg); }
+/* a portrait photo shown as landscape turns counter-clockwise (top on the left), not clockwise */
+.shot[data-rot='ccw'] .shot-in { transform: translateY(100cqh) rotate(-90deg); }

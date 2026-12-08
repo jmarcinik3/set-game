@@ -27,7 +27,7 @@ export function parse(query: string): Parsed {
     const alts = raw.slice(neg || bang ? 1 : 0).split('|').filter(Boolean);
     const a = alts.length ? ATTRS.findIndex((_, i) => alts.every((w) => valueOf(w, i) >= 0)) : -1;
     if (a < 0) {
-      if (alts.length) loose.push({ raw, neg, alts });
+      if (alts.length) loose.push({ raw, neg: neg || bang, alts }); // "!ov" excludes like "-ov"
       continue;
     }
     const vs = alts.map((w) => valueOf(w, a));
@@ -50,6 +50,27 @@ export function serialize({ rows, loose }: Parsed): string {
     if (r.rel) out.push(`${r.rel}:${ATTR_NAMES[a]}`);
   });
   return out.join(' ');
+}
+
+// The query with `rows` swapped in, keeping the typed order: tokens of an unchanged row stay where they are, a changed
+// row's tokens are replaced at the place of its first token (new rows go at the end).
+export function update(query: string, rows: Row[]): string {
+  const old = parse(query).rows;
+  const key = (r: Row) => JSON.stringify([[...r.inc].sort(), [...r.exc].sort(), r.not, r.rel]);
+  const changed = rows.map((r, a) => key(r) !== key(old[a]));
+  const only = (a: number) => serialize({ rows: rows.map((r, i) => (i === a ? r : { inc: [], exc: [], not: false, rel: null })), loose: [] });
+  const out: string[] = [];
+  const placed = new Set<number>();
+  for (const t of query.split(/\s+/).filter(Boolean)) {
+    const a = parse(t).rows.findIndex((r) => r.inc.length || r.exc.length || r.rel); // -1: a loose word
+    if (a < 0 || !changed[a]) out.push(t);
+    else if (!placed.has(a)) {
+      placed.add(a);
+      out.push(only(a));
+    }
+  }
+  rows.forEach((_, a) => changed[a] && !placed.has(a) && out.push(only(a)));
+  return out.filter(Boolean).join(' ');
 }
 
 // Active rows are joined with AND (or OR when anyRow); loose words always must hold.
