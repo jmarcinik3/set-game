@@ -111,6 +111,7 @@ export default function Solver({ letters }: { letters: boolean }) {
 
   const ids = useMemo(() => [...picked].sort((a, b) => a - b), [picked]);
   const sets = useMemo(() => findSets(ids.map((id) => DECK[id])), [ids]);
+  const count = (t: (typeof TABS)[number]) => (t.id === 'sets' ? sets.length : t.id === 'mine' ? ids.length : 0); // nav badges
   const lit: number[] = (hover ?? pin ?? []).map((i) => ids[i]);
 
   // Every change to the picks goes through here so undo can step back.
@@ -581,10 +582,10 @@ export default function Solver({ letters }: { letters: boolean }) {
           ))}
         </span>
         {TABS.map((t) => (
-          <button key={t.id} type="button" data-tour={t.id === 'sets' ? 'sets' : undefined} aria-label={t.id === 'sets' && sets.length ? `Sets, ${sets.length}` : undefined} aria-current={tab === t.id ? 'page' : undefined} onClick={() => { setTab(t.id); if (t.id === 'sets') setPin(null); scrollTo(0, 0); }}>
+          <button key={t.id} type="button" data-tour={t.id === 'sets' ? 'sets' : undefined} aria-label={count(t) ? `${t.label}, ${count(t)}` : undefined} aria-current={tab === t.id ? 'page' : undefined} onClick={() => { setTab(t.id); if (t.id === 'sets') setPin(null); scrollTo(0, 0); }}>
             <Icon name={t.id === 'mine' ? 'cards' : t.id} />
             {t.label}
-            {t.id === 'sets' && sets.length > 0 && <span className="badge" aria-hidden>{sets.length}</span>}
+            {count(t) > 0 && <span className="badge" aria-hidden>{count(t)}</span>}
           </button>
         ))}
       </nav>
