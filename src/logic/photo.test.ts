@@ -91,10 +91,16 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
     for (const c of confidence(clean)) expect(c).toBeGreaterThan(0.99);
     expect(confidence({ ...clean, shape: [0.8, 0.8, 0.5] })[1]).toBeCloseTo(0.5);
     expect(confidence({ ...clean, colour: [0.5, 0.49, 0.01] })[3]).toBeLessThan(0.8);
+    expect(confidence({ ...clean, votes: [[0, 0, 1], [0, 0, 1]] })[2], 'one reading disagrees').toBeLessThan(0.9);
+    expect(confidence({ ...clean, votes: [[0, 0, 0], [0, 0, 0]] })[2], 'readings agree').toBeGreaterThan(0.99);
     expect(confidence({ ...clean, agree: 4 / 6 })[2], 'shading readings split').toBeLessThan(0.1);
     expect(confidence({ ...clean, margin: 0 })[0]).toBeLessThan(0.2);
     expect(confidence({ ...clean, cost: 20 })[0]).toBeLessThan(0.05);
     expect(confidence({ ...clean, heights: [30, 18] })[0]).toBeLessThan(0.01);
+    expect(confidence({ ...clean, checks: [clean.count, clean.count, clean.count] })[0], 'checks agree').toBeGreaterThan(0.99);
+    const other = clean.count === 1 ? 2 : 1;
+    expect(confidence({ ...clean, checks: [clean.count, clean.count, other] })[0], 'one check disagrees: to check').toBeLessThan(0.9);
+    expect(confidence({ ...clean, checks: [clean.count, other, other] })[0], 'two disagree').toBeLessThan(0.5);
   });
   it('counts symbols joined by a smudge (grey dirt or smeared ink)', () => {
     const multi = DECK.filter((c) => c[0] > 0);

@@ -92,11 +92,12 @@ function shadeTexture(s: Shade): number {
   return level(s, robustMean(s)) > 0.5 ? 0 : 2;
 }
 
-// trio: frequency, texture and contrast, one per independent signal (profile repeats, local
-// steps, mean level); frequency breaks a three-way split. Best small vote on fixtures + the lab photos
+// trio: frequency, texture and contrast, one per independent signal (profile repeats, local steps, mean level).
+// T+C+guard: open when frequency and contrast both say open, else striped when texture says so, else contrast.
+// Best on 194 hand-labelled real cards (193 right vs 185 for the old 2-of-3 vote); fixture tests still pass
 export const hasInterior = (s: Shade) => vals(s).length >= 20;
 // The three readings (frequency, texture, contrast), each 0 solid, 1 striped, 2 open.
 export const shadeVotes = (s: Shade): [number, number, number] => [shadeFrequency(s), shadeTexture(s), shadeContrast(s)];
 export function shadeTrio(s: Shade, [f, t, c] = shadeVotes(s)): number {
-  return t === c ? t : f;
+  return f === 2 && c === 2 ? 2 : t === 1 ? 1 : c;
 }

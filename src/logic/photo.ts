@@ -3,10 +3,10 @@ import { cardId, type Card, type V } from './set.ts';
 import { homography, type Pt } from './geom.ts';
 import { outlines } from './outline.ts';
 import { normalise } from './shapes.ts';
-import { shapeIdeal } from './shape.ts';
+import { shapeNearest } from './shape.ts';
 import { hasInterior, shadeTrio, shadeVotes } from './shading.ts';
-import { cleanInk, countExtent } from './count.ts';
-import { colourShares } from './colour.ts';
+import { cleanInk, countBlobs, countExtent, countLayout } from './count.ts';
+import { colourE } from './colour.ts';
 import { select } from './select.ts';
 
 export interface Img {
@@ -42,11 +42,16 @@ export function warp(img: Img, quad: readonly Pt[]): Img {
 
 export interface Features {
   count: number; // shapes found (vertical bands of ink)
-  shape: [number, number, number]; // share of symbols read as each shape by shapeIdeal (shape.ts): diamond, oval, squiggle
+  shape: [number, number, number]; // share of symbols read as each shape by shapeNearest (shape.ts): diamond, oval, squiggle
   shading: [number, number, number]; // share of symbols read as each shading by shadeTrio (shading.ts): solid, striped, open
+  votes?: number[][]; // per symbol: the frequency, texture and contrast readings (shadeVotes)
+  ink?: Uint8Array; // the cleaned ink mask the count reads (CW x CH, 1 = ink)
+  masks?: Uint8Array[]; // per symbol: the filled mask shapeNearest reads (TW x TH, normalised)
   agree: number; // share of the readings behind shadeTrio (3 per symbol) that agree with the card's shading
+  inks?: Float32Array; // the ink pixels colourShares reads: r, g, b over the card white, darkness; 4 per pixel
   colour: [number, number, number]; // share of saturation-weighted ink pixel votes per colour by colourShares (colour.ts): red, green, purple
   heights: number[];
+  checks?: number[]; // independent counts (fit alone, blobs, layout fit on the crop): any disagreeing lowers the number confidence
   cost: number; // how badly the layout fit explains the ink, in entries (0 = perfectly)
   margin: number; // symbol entries the best layout with another count gets wrong beyond the chosen fit (0 = a tie) // px height of each shape (a card is 150 px tall): equal on a clean read, tall when shapes merged
 }
@@ -363,7 +368,7 @@ function whiteField(card: Img): { white: Float32Array; paper: Uint8Array } {
 
 // The card with its brightness gradient removed: each pixel divided by the fitted white, scaled back to the
 // paper's median white so the colour cast and overall level stay for features().
-function flatten(card: Img): Img {
+export function flatten(card: Img): Img {
   const { white, paper } = whiteField(card);
   let nw = 0;
   for (let i = 0; i < white.length; i++) nw += paper[i];
@@ -466,6 +471,7 @@ export function features(card: Img): Features | null {
   const spans = lo.map((l, a) => l.map((v, t) => hi[a][t] - v));
   let fit = fitLayout(spans);
   if (!fit) return null;
+  const fitN = fit.n;
   if (fit.margin < 3) {
     const e = countExtent(ink);
     if (e !== fit.n) fit = fitLayout(spans, e) ?? fit;
@@ -489,7 +495,7 @@ export function features(card: Img): Features | null {
   }
   if (!real.length) return null;
 
-  const score = [0, 0, 0];
+  const score = [0, 0, 0], masks: Uint8Array[] = [];
   const shades: number[] = [], votes: number[][] = [];
   const inkC: number[] = [];
   for (const b of real) {
@@ -575,7 +581,7 @@ export function features(card: Img): Features | null {
     const m = normalise(pts, opened);
     const sh: Shade = { w: b.x1 - b.x0 + 1, h: b.y1 - b.y0 + 1, v: sv, ink: inkV.length ? median(inkV) : 0.5 };
     if (hasInterior(sh)) { const v = shadeVotes(sh); votes.push(v); shades.push(shadeTrio(sh, v)); }
-    score[shapeIdeal(m)] += 1 / real.length;
+    masks.push(m); score[shapeNearest(m)] += 1 / real.length;
   }
   const inks = Float32Array.from(inkC);
   // symbols too thin for an interior (under 20 px) do not vote; none at all: open
@@ -584,7 +590,7 @@ export function features(card: Img): Features | null {
   if (!shades.length) shading[2] = 1;
   const won = shading.indexOf(Math.max(...shading)), all = votes.flat();
   const agree = all.length ? all.filter((v) => v === won).length / all.length : 0.5; // no interior: a guess
-  return { count: real.length, shape: score as [number, number, number], shading, agree, colour: colourShares(inks), heights: real.map((b) => (fit.axis === 0 ? b.y1 - b.y0 : b.x1 - b.x0) + 1), margin: fit.margin, cost: fit.cost };
+  return { count: real.length, shape: score as [number, number, number], shading, agree, votes, masks, ink: ink.slice(), checks: [fitN, countBlobs(ink), countLayout(card)], colour: colourE(inks), inks, heights: real.map((b) => (fit.axis === 0 ? b.y1 - b.y0 : b.x1 - b.x0) + 1), margin: fit.margin, cost: fit.cost };
 }
 
 // Feature thresholds tuned on the synthetic fixtures (see photo.test.ts); real photos may need retuning.
@@ -599,6 +605,12 @@ export function classify(f: Features): Card | null {
 // Confidence per attribute (ATTRS order), 0.5..1: a logistic of how far each feature is from the nearest
 // classify threshold (0.5 = on a threshold). A heuristic, not a calibrated probability; scales picked so clean
 // fixture cards read ~95-100% (see photo.test.ts).
+// how many of the three shading readings, taken as a majority over the symbols, differ from the card's shading
+function shadeSplit(f: Features): number {
+  if (!f.votes?.length) return 0;
+  const won = f.shading.indexOf(Math.max(...f.shading));
+  return [0, 1, 2].filter((k) => { const n = [0, 0, 0]; for (const v of f.votes!) n[v[k]]++; return n.indexOf(Math.max(...n)) !== won; }).length;
+}
 const sure = (margin: number, scale: number) => 1 / (1 + Math.exp(-margin / scale));
 export function confidence(f: Features): [number, number, number, number] {
   const tall = Math.max(...f.heights);
@@ -608,11 +620,14 @@ export function confidence(f: Features): [number, number, number, number] {
   return [
     // number: symbols of equal length, and a clear win of the chosen layout over every layout with another count
     // (a clean one-symbol card wins by ~4.5 entries: sure; a near tie under 3 stays unsure)
-    Math.min(sure(Math.min(...f.heights) / tall - 0.8, 0.03), sure(f.margin - 2, 1), sure(12 - f.cost, 2)),
+    // and the independent checks (count.ts) agree with the count: one disagreeing gives 0.85 (under the 0.9 that marks a
+    // card to check, yet a clean fixture card where only the weak layout check slips stays above 0.8), two or more 0.3
+    Math.min(sure(Math.min(...f.heights) / tall - 0.8, 0.03), sure(f.margin - 2, 1), sure(12 - f.cost, 2), [1, 0.85, 0.3, 0.3][f.checks?.filter((n) => n !== f.count).length ?? 0]),
     // shape: gap between the best and second-best share of symbols (symbols disagreeing = unsure)
     sure(best - second, 0.03),
     // shading: symbols agree, and the three readings behind each agree (2 of 3 on one symbol is unsure)
-    Math.min(sure(sBest - sSecond, 0.03), sure(f.agree - 0.8, 0.04)),
+    // and each reading's card-level majority (frequency, texture, contrast over symbols) agrees: tiers as for number
+    Math.min(sure(sBest - sSecond, 0.03), sure(f.agree - 0.8, 0.04), [1, 0.85, 0.3, 0.3][shadeSplit(f)]),
     // colour: gap between the best and second-best share of ink pixel votes
     sure(cBest - cSecond, 0.03),
   ];

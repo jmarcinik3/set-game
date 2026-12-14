@@ -1,6 +1,7 @@
 // Shape of each symbol's filled mask (TW x TH, normalised along its own axes by `normalise`, so the symbol fills
 // the grid end to end). Values: 0 diamond, 1 oval, 2 squiggle (set.ts order).
 import { templates, TH, TW } from './shapes.ts';
+import { area, convexHull } from './geom.ts';
 
 // clean: open by one pixel (erode, then dilate) and keep the largest piece, so a smudge touching the symbol or a
 // speck beside it does not change the outline. Falls back to the input when nothing survives.
@@ -70,4 +71,26 @@ export function shapeIdeal(m: Uint8Array): number {
   if (median(tri) < median(ell)) return 0;
   const r = refWave(), wv = wave(m);
   return Math.abs(wv - r[2]) < Math.abs(wv - r[1]) ? 2 : 1;
+}
+
+// Nearest art: four numbers per mask, each over a fixed spread, compared with the same numbers on the app art; nearest
+// wins. fill = share of the box filled (diamonds ~half); solidity = area over convex hull (squiggles dented); ends =
+// mean height of the outer 20% of columns (diamond tips thin); bend = centreline wave. Best on 194 hand-labelled real
+// cards (193 right, vs 192 for shapeIdeal).
+const SC = [0.1, 0.05, 0.15, 0.02];
+function solidity(m: Uint8Array): number {
+  const pts: [number, number][] = [];
+  for (let j = 0; j < TH; j++) for (let i = 0; i < TW; i++) if (m[j * TW + i]) pts.push([i, j], [i + 1, j], [i, j + 1], [i + 1, j + 1]);
+  if (pts.length < 3) return 1;
+  const a = Math.abs(area(convexHull(pts)));
+  return a ? m.reduce((s, v) => s + v, 0) / a : 1;
+}
+const shapeNumbers = (m: Uint8Array): number[] => {
+  const w = norm(widths(m)), k = Math.round(TW * 0.2), mean = (a: number[]) => a.reduce((s, v) => s + v, 0) / a.length;
+  return [m.reduce((s, v) => s + v, 0) / (TW * TH), solidity(m), (mean(w.slice(0, k)) + mean(w.slice(-k))) / 2, wave(m) * (Math.max(...widths(m)) || 1) / TH].map((v, i) => v / SC[i]);
+};
+let art: number[][] | null = null;
+export function shapeNearest(m: Uint8Array): number {
+  const x = shapeNumbers(m), d = (art ??= templates().map((v) => shapeNumbers(v[0]))).map((c) => c.reduce((s, v, i) => s + (v - x[i]) ** 2, 0));
+  return d.indexOf(Math.min(...d));
 }
