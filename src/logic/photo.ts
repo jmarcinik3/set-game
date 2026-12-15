@@ -2,6 +2,7 @@
 import { cardId, type Card, type V } from './set.ts';
 import { homography, type Pt } from './geom.ts';
 import { outlines } from './outline.ts';
+import { findCards } from './grow.ts';
 import { normalise } from './shapes.ts';
 import { shapeNearest } from './shape.ts';
 import { hasInterior, shadeTrio, shadeVotes } from './shading.ts';
@@ -299,7 +300,7 @@ function smoothTable(): Float64Array {
 // only. Ink is dropped by refitting to the pixels no darker than 0.9x the fit, 4 times; the parts are fitted once
 // (after 2 refits, on every 6th pixel) and only their strengths refitted after. Returns per-pixel white
 // (luminance) and the paper mask.
-function whiteField(card: Img): { white: Float32Array; paper: Uint8Array } {
+export function whiteField(card: Img): { white: Float32Array; paper: Uint8Array } {
   const N = CW * CH, lum = new Float32Array(N), paper = new Uint8Array(N);
   for (let i = 0; i < N; i++) lum[i] = (card.data[i * 4] + card.data[i * 4 + 1] + card.data[i * 4 + 2]) / 3;
   const M = 4; // skip the edge: the rounded corners and the table show there
@@ -382,7 +383,9 @@ export function flatten(card: Img): Img {
 export interface Shade { w: number; h: number; v: Float32Array; ink: number }
 
 // Measurements of a canonical card (see warp), or null when there is no readable ink.
-export function features(card: Img): Features | null {
+// trace (debug, e.g. a steps page): called with each intermediate result; it must not change them
+// pale: the retry for a pale card (see the ink cut below)
+export function features(card: Img, trace?: (step: string, data: Record<string, unknown>) => void, pale = false): Features | null {
   const at = (x: number, y: number, k: number) => card.data[(y * CW + x) * 4 + k];
   // Card white from a band just inside the edge: cancels lighting and colour cast.
   const band: [number[], number[], number[]] = [[], [], []];
@@ -424,12 +427,23 @@ export function features(card: Img): Features | null {
     }
   }
   const dark = (x: number, y: number) => raw(x, y) / gain[y * CW + x];
+  trace?.('white', { bg, raw: rawA, gain });
+  // Ink cut: 0.7. When no symbol layout fits that ink (faint outlines on a pale card), one retry with the cut halfway
+  // between the card white and the card's darkest ink (its 0.5th percentile of darkness), at most 0.9. On 202 labelled
+  // real cards this reads the 2 cards that read nothing before and changes no other card.
+  let cut = 0.7;
+  if (pale) {
+    const dv: number[] = [];
+    for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) dv.push(dark(x, y));
+    cut = Math.min(0.9, Math.max(0.7, (1 + select(dv, Math.floor(dv.length * 0.005))) / 2));
+  }
   const ink = new Uint8Array(CW * CH);
   for (let y = Y0; y < Y1; y++) {
     for (let x = X0; x < X1; x++) {
-      if (dark(x, y) < 0.7) ink[y * CW + x] = 1;
+      if (dark(x, y) < cut) ink[y * CW + x] = 1;
     }
   }
+  trace?.('ink', { ink: ink.slice() });
 
   // Ink blobs (8-connected) at least 20 px wide or tall; smaller blobs are noise and are dropped from the mask.
   const seen = new Uint8Array(CW * CH);
@@ -452,6 +466,7 @@ export function features(card: Img): Features | null {
     }
     if (Math.max(x1 - x0, y1 - y0) < 20) for (const p of px) ink[p] = 0;
   }
+  trace?.('blobs', { ink: ink.slice() });
   // hybrid count step 1: drop ink runs under half a symbol tall (a strip of shadow or table at the card edge)
   ink.set(cleanInk(ink));
 
@@ -470,10 +485,12 @@ export function features(card: Img): Features | null {
   // Hybrid count: fit on the cleaned ink; in a near tie (margin under 3) the extent count picks the layout.
   const spans = lo.map((l, a) => l.map((v, t) => hi[a][t] - v));
   let fit = fitLayout(spans);
-  if (!fit) return null;
+  if (!fit) return pale ? null : features(card, trace, true);
   const fitN = fit.n;
+  let extent: number | undefined;
   if (fit.margin < 3) {
     const e = countExtent(ink);
+    extent = e;
     if (e !== fit.n) fit = fitLayout(spans, e) ?? fit;
   }
   // Each symbol: the symbol entries in its band (plus 3 for a slightly off fit), then the narrow tips (diamond points,
@@ -493,7 +510,8 @@ export function features(card: Img): Features | null {
     if (s1 - s0 < 8) continue;
     real.push(fit.axis === 0 ? { x0: c0, x1: c1, y0: s0, y1: s1 } : { x0: s0, x1: s1, y0: c0, y1: c1 });
   }
-  if (!real.length) return null;
+  trace?.('layout', { ink: ink.slice(), spans, fitN, extent, fit, bands: bands(fit), boxes: real });
+  if (!real.length) return pale ? null : features(card, trace, true);
 
   const score = [0, 0, 0], masks: Uint8Array[] = [];
   const shades: number[] = [], votes: number[][] = [];
@@ -582,6 +600,7 @@ export function features(card: Img): Features | null {
     const sh: Shade = { w: b.x1 - b.x0 + 1, h: b.y1 - b.y0 + 1, v: sv, ink: inkV.length ? median(inkV) : 0.5 };
     if (hasInterior(sh)) { const v = shadeVotes(sh); votes.push(v); shades.push(shadeTrio(sh, v)); }
     masks.push(m); score[shapeNearest(m)] += 1 / real.length;
+    trace?.('symbol', { box: b, outside: out, bw, bh, shade: sh, mask: m, shape: shapeNearest(m), votes: hasInterior(sh) ? shadeVotes(sh) : null, shading: hasInterior(sh) ? shadeTrio(sh) : null });
   }
   const inks = Float32Array.from(inkC);
   // symbols too thin for an interior (under 20 px) do not vote; none at all: open
@@ -645,7 +664,7 @@ export const readQuad = (img: Img, quad: Pt[]): Detected => {
   return { quad, card, conf: card && f ? confidence(f) : null };
 };
 export function detectCards(img: Img): Detected[] {
-  return outlines(img).map((quad) => readQuad(img, quad));
+  return findCards(img).map((quad) => readQuad(img, quad));
 }
 // The card under (x, y) (image px) that detection missed, not overlapping `known` outlines; null if none found.
 export function detectAt(img: Img, x: number, y: number, known: Pt[][]): Detected | null {

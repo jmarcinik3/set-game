@@ -5,7 +5,7 @@ import { Webcam } from './Webcam.tsx';
 import { Icon, SetCard } from './CardSvg.tsx';
 import { FilterRows } from './Selection.tsx';
 import { detectAt, detectedIds, readQuad, warp, type Detected, type Img } from '../logic/photo.ts';
-import { outlines } from '../logic/outline.ts';
+import { findCards } from '../logic/grow.ts';
 import type { Pt } from '../logic/geom.ts';
 import { ATTRS, cardId, describe, type Card } from '../logic/set.ts';
 
@@ -28,7 +28,7 @@ function usePhone() {
 // It streams: `onQuads` gets the outlines, `onCard` each card as it is read, in order; the promise ends with all of them.
 type Stream = { onQuads: (q: Pt[][]) => void; onCard: (i: number, d: Detected) => void };
 const inline = async (pixels: ImageData, s: Stream) => {
-  const quads = outlines(pixels);
+  const quads = findCards(pixels);
   s.onQuads(quads);
   const out: Detected[] = [];
   for (const [i, quad] of quads.entries()) {

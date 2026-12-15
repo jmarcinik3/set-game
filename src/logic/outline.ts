@@ -178,10 +178,19 @@ function outlinesWith(img: Img, at?: { p: Pt; known: Pt[][] } | null, o: Opts = 
     const sat = o.sat ?? 0.35;
     for (let i = 0; i < N; i++) { const g = +(lo[i] > T && (hi[i] - lo[i]) / (hi[i] || 1) < sat); local[i] = o.mask === 'both' ? local[i] | g : g; cut[i] = local[i] & (1 - edges[i]); }
   }
+  // one step: a pixel stays if it and its 4 neighbours are set (the border row and column go); radius r = r steps,
+  // continued from the largest radius already eroded for that mask
+  const erode1 = (a: Uint8Array) => {
+    const b = new Uint8Array(N);
+    for (let y = 1; y < h - 1; y++) for (let x = 1, i = y * w + 1; x < w - 1; x++, i++) b[i] = a[i] && a[i - 1] && a[i + 1] && a[i - w] && a[i + w] ? 1 : 0;
+    return b;
+  };
+  const eroded = new Map<Uint8Array, Uint8Array[]>();
   const erodeM = (m: Uint8Array, r: number) => {
-    let a = m;
-    for (let s = 0; s < r; s++) { const b = new Uint8Array(N); for (let i = 0; i < N; i++) { const x = i % w; b[i] = a[i] && x > 0 && x < w - 1 && i >= w && i < N - w && a[i - 1] && a[i + 1] && a[i - w] && a[i + w] ? 1 : 0; } a = b; }
-    return a;
+    const steps = eroded.get(m) ?? [m];
+    eroded.set(m, steps);
+    while (steps.length <= r) steps.push(erode1(steps[steps.length - 1]));
+    return steps[r];
   };
   const masks: Uint8Array[] = [local, cut]; // uncut and cut along edges
   const grow: number[] = [0, 0];
@@ -192,7 +201,10 @@ function outlinesWith(img: Img, at?: { p: Pt; known: Pt[][] } | null, o: Opts = 
     // edgeLo: a lower edge threshold for this mask only (a card's shadow on a white table is a faint edge)
     const d = o.edgeRegions, near = new Uint8Array(N), eT = et * (o.edgeLo ?? 1);
     const isE = (i: number) => (o.edgeLo ? est[i] > eT : !!edges[i]);
-    for (let i = 0; i < N; i++) if (isE(i)) { const x = i % w, y = (i - x) / w; for (let dy = -d; dy <= d; dy++) for (let dx = -d; dx <= d; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < w && Y < h) near[Y * w + X] = 1; } }
+    // dilate by the (2d+1) square: along rows, then along columns
+    const rowN = new Uint8Array(N);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (isE(y * w + x)) for (let X = Math.max(0, x - d); X <= Math.min(w - 1, x + d); X++) rowN[y * w + X] = 1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (rowN[y * w + x]) for (let Y = Math.max(0, y - d); Y <= Math.min(h - 1, y + d); Y++) near[Y * w + x] = 1;
     const er = new Uint8Array(N); for (let i = 0; i < N; i++) er[i] = near[i] ? 0 : 1;
     if (o.edgeFill) { // fill holes (symbols inside a card): non-region pieces that do not reach the photo border
       const seen = new Uint8Array(N);
@@ -202,7 +214,8 @@ function outlinesWith(img: Img, at?: { p: Pt; known: Pt[][] } | null, o: Opts = 
         while (st.length) {
           const q = st.pop()!; px.push(q); const x = q % w, y = (q - x) / w;
           if (!x || !y || x === w - 1 || y === h - 1) border = true;
-          for (const n of [x < w - 1 ? q + 1 : -1, x > 0 ? q - 1 : -1, q + w < N ? q + w : -1, q - w]) if (n >= 0 && !er[n] && !seen[n]) { seen[n] = 1; st.push(n); }
+          const go = (n: number) => { if (n >= 0 && !er[n] && !seen[n]) { seen[n] = 1; st.push(n); } };
+          go(x < w - 1 ? q + 1 : -1); go(x > 0 ? q - 1 : -1); go(q + w < N ? q + w : -1); go(q - w);
         }
         if (!border && px.length < N / 50) for (const q of px) er[q] = 1;
       }
@@ -260,7 +273,12 @@ function outlinesWith(img: Img, at?: { p: Pt; known: Pt[][] } | null, o: Opts = 
       if (!mark[p + 1] || !mark[p - 1] || !mark[p + w] || !mark[p - w]) edge.push([x + 0.5, y + 0.5]);
     }
     for (const p of px) mark[p] = 0;
-    const hull = convexHull(edge);
+    // hull vertices are each the leftmost or rightmost edge point of their row: the same hull from far fewer points
+    const ext = new Map<number, [number, number]>();
+    for (const [x, y] of edge) { const e = ext.get(y); if (!e) ext.set(y, [x, x]); else { if (x < e[0]) e[0] = x; if (x > e[1]) e[1] = x; } }
+    const outer: Pt[] = [];
+    for (const [y, [x0, x1]] of ext) { outer.push([x0, y]); if (x1 !== x0) outer.push([x1, y]); }
+    const hull = convexHull(outer);
     const rect = minAreaRect(hull);
     let quad = rect.corners.map((rc) => hull.reduce((m, p) => (Math.hypot(p[0] - rc[0], p[1] - rc[1]) < Math.hypot(m[0] - rc[0], m[1] - rc[1]) ? p : m)));
     quad = lineQuad(rect.corners, edge) ?? quad;
@@ -296,6 +314,7 @@ function outlinesWith(img: Img, at?: { p: Pt; known: Pt[][] } | null, o: Opts = 
     c.score = scoreOf(c, 1.3, 1.85);
     return c;
   };
+  let partOf: Int32Array | undefined; // k-means split: part per pixel, shared by the blobs
   for (const list of blobs) {
     for (const { px, s, r } of list) {
       const whole = add(px, s, r);
@@ -308,7 +327,7 @@ function outlinesWith(img: Img, at?: { p: Pt; known: Pt[][] } | null, o: Opts = 
           (1 - v) * ((1 - u) * q[0][0] + u * q[1][0]) + v * ((1 - u) * q[3][0] + u * q[2][0]),
           (1 - v) * ((1 - u) * q[0][1] + u * q[1][1]) + v * ((1 - u) * q[3][1] + u * q[2][1])];
         const L01 = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]), L03 = Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]);
-        const vals = px.map((p) => lo[p]).sort((a, b) => a - b), med = vals[vals.length >> 1];
+        const med = select(px.map((p) => lo[p]), px.length >> 1);
         const at = (x: number, y: number) => { const X = Math.round(x), Y = Math.round(y); return X >= 0 && Y >= 0 && X < w && Y < h ? lo[Y * w + X] : 0; };
         // share of samples along the line u = const (dir 0) or v = const (dir 1) with a pixel under seam x median within 3 px across it
         const lineSeam = (dir: number, t0: number) => {
@@ -358,38 +377,45 @@ function outlinesWith(img: Img, at?: { p: Pt; known: Pt[][] } | null, o: Opts = 
       const k = cardArea ? Math.round(px.length / cardArea) : 1;
       if (r || k < 2 || k > (o.kmax ?? 8)) continue;
       // k-means on pixel positions, farthest-point start
-      const xy = px.map((p): Pt => [p % w, Math.floor(p / w)]);
-      const cs: Pt[] = [xy[0]];
-      while (cs.length < k) {
-        let best = xy[0], bd = -1;
-        for (const p of xy) {
-          const d = Math.min(...cs.map((c) => (c[0] - p[0]) ** 2 + (c[1] - p[1]) ** 2));
-          if (d > bd) [best, bd] = [p, d];
+      // plain loops over flat arrays (no allocation per pixel); same sums in the same order as a per-pixel map
+      const n = px.length, X = new Float64Array(n), Y = new Float64Array(n);
+      for (let i = 0; i < n; i++) { X[i] = px[i] % w; Y[i] = Math.floor(px[i] / w); }
+      // each pixel's distance to its nearest centre so far, updated with each new centre (the same minimum)
+      const cx = [X[0]], cy = [Y[0]], mind = new Float64Array(n).fill(Infinity);
+      while (cx.length < k) {
+        const j = cx.length - 1;
+        let bi = 0, bd = -1;
+        for (let i = 0; i < n; i++) {
+          const ex = cx[j] - X[i], ey = cy[j] - Y[i], d = (mind[i] = Math.min(mind[i], ex * ex + ey * ey));
+          if (d > bd) { bi = i; bd = d; }
         }
-        cs.push(best);
+        cx.push(X[bi]); cy.push(Y[bi]);
       }
-      const own = new Int32Array(xy.length);
+      const own = new Int32Array(n).fill(-1), sx = new Float64Array(k), sy = new Float64Array(k), sn = new Float64Array(k);
       for (let it = 0; it < 12; it++) {
-        const acc = cs.map(() => [0, 0, 0]);
-        xy.forEach((p, i) => {
+        sx.fill(0); sy.fill(0); sn.fill(0);
+        let moved = false;
+        for (let i = 0; i < n; i++) {
           let bk = 0, bd = Infinity;
-          cs.forEach((c, j) => { const d = (c[0] - p[0]) ** 2 + (c[1] - p[1]) ** 2; if (d < bd) [bk, bd] = [j, d]; });
-          own[i] = bk;
-          acc[bk][0] += p[0]; acc[bk][1] += p[1]; acc[bk][2]++;
-        });
-        acc.forEach((a, j) => { if (a[2]) cs[j] = [a[0] / a[2], a[1] / a[2]]; });
+          for (let j = 0; j < k; j++) { const ex = cx[j] - X[i], ey = cy[j] - Y[i], d = ex * ex + ey * ey; if (d < bd) { bk = j; bd = d; } } // x * x: what x ** 2 gives (fdlibm pow), without the call
+          if (own[i] !== bk) { own[i] = bk; moved = true; }
+          sx[bk] += X[i]; sy[bk] += Y[i]; sn[bk]++;
+        }
+        if (!moved) break; // same parts as last round: same centres, so every later round repeats it
+        for (let j = 0; j < k; j++) if (sn[j]) { cx[j] = sx[j] / sn[j]; cy[j] = sy[j] / sn[j]; }
       }
       // The parts count only when the cut runs along a seam: where two parts meet, the median brightness is under
       // 92% of the blob's (a lit gap between touching cards is still darker than card white). A big single card has
       // no seam: its cut crosses card white and maybe a symbol.
-      const of = new Int32Array(N + 2 * w).fill(-1), O = w; // part per pixel, offset by a row so p - w is in range
+      const of = (partOf ??= new Int32Array(N + 2 * w).fill(-1)), O = w; // part per pixel, offset by a row so p - w is in range; -1 again after use
       px.forEach((p, i) => (of[p + O] = own[i]));
       const meetV: number[] = [];
       for (const p of px) {
         const o = of[p + O], d = (q: number) => q >= -w && q < N + w && of[q + O] >= 0 && of[q + O] !== o;
         if (d(p + 1) || d(p - 1) || d(p + w) || d(p - w)) meetV.push(lo[p]);
       }
-      const med = (v: number[]) => v.sort((a, b) => a - b)[v.length >> 1];
+      const med = (v: number[]) => select(v, v.length >> 1);
+      for (const p of px) of[p + O] = -1;
       const seam = meetV.length ? med(meetV) / med(px.map((p) => lo[p])) : 1;
       if (seam >= 0.92) continue;
       const parts = [];
@@ -427,7 +453,7 @@ function outlinesWith(img: Img, at?: { p: Pt; known: Pt[][] } | null, o: Opts = 
       return [((a.r * sn[b.t] - b.r * sn[a.t]) / det) * S2, ((cs[a.t] * b.r - cs[b.t] * a.r) / det) * S2];
     };
     const angD = (a: number, b: number) => { const d = Math.abs(a - b) % NT; return Math.min(d, NT - d); };
-    const vals = Array.from(lo).sort((a, b) => a - b), white = vals[Math.floor(vals.length * 0.97)];
+    const white = select(lo, Math.floor(N * 0.97));
     const minSide = 0.04 * Math.min(w, h), maxSide = 0.7 * Math.max(w, h);
     for (let i = 0; i < lines.length; i++) for (let j = i + 1; j < lines.length; j++) {
       const A = lines[i], B2 = lines[j];
@@ -527,7 +553,7 @@ function outlinesWith(img: Img, at?: { p: Pt; known: Pt[][] } | null, o: Opts = 
   if (o.clone && taken.length >= 3) {
     // Lattice clone: a card in a grid has neighbours one step away along its sides. Shift each taken card by the step
     // to its nearest neighbour (or side x clone) and keep copies that are white inside, edged and free.
-    const vals = Array.from(lo).sort((a, b) => a - b), white = vals[Math.floor(vals.length * 0.97)];
+    const white = select(lo, Math.floor(N * 0.97));
     const cen = (q: Pt[]): Pt => [q.reduce((a, p) => a + p[0], 0) / 4, q.reduce((a, p) => a + p[1], 0) / 4];
     const whiteIn = (q: Pt[]) => {
       let n = 0, hit = 0;

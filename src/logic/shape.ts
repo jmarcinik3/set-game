@@ -85,7 +85,7 @@ function solidity(m: Uint8Array): number {
   const a = Math.abs(area(convexHull(pts)));
   return a ? m.reduce((s, v) => s + v, 0) / a : 1;
 }
-const shapeNumbers = (m: Uint8Array): number[] => {
+export const shapeNumbers = (m: Uint8Array): number[] => {
   const w = norm(widths(m)), k = Math.round(TW * 0.2), mean = (a: number[]) => a.reduce((s, v) => s + v, 0) / a.length;
   return [m.reduce((s, v) => s + v, 0) / (TW * TH), solidity(m), (mean(w.slice(0, k)) + mean(w.slice(-k))) / 2, wave(m) * (Math.max(...widths(m)) || 1) / TH].map((v, i) => v / SC[i]);
 };
