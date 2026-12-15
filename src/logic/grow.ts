@@ -329,6 +329,9 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
 
   // ---------- 3. grow
   const clash = (q: Q, ks: Card[]) => ks.some((c) => inside(c.q, ctr(q)) || inside(q, ctr(c.q)));
+  // share of q inside c, on a 6x6 grid of points across q: a guess half over two cards has neither centre inside either
+  const cover = (q: Q, c: Q) => { let n = 0; for (let i = 0.5; i < 6; i++) for (let j = 0.5; j < 6; j++) { const u = i / 6, v = j / 6, x = (1 - v) * ((1 - u) * q[0][0] + u * q[1][0]) + v * ((1 - u) * q[3][0] + u * q[2][0]), y = (1 - v) * ((1 - u) * q[0][1] + u * q[1][1]) + v * ((1 - u) * q[3][1] + u * q[2][1]); if (inside(c, [x, y])) n++; } return n / 36; };
+  const overlaps = (q: Q) => clash(q, cards) || cards.some((c) => cover(q, c.q) > 0.2 || cover(c.q, q) > 0.2);
   let ref = { a: CW, b: CH };
   // shape difference from ref (the found cards' median short and long side on the plane): the largest of side errors,
   // opposite-side mismatch and corner error (4 degrees = 0.08)
@@ -365,7 +368,7 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   // enough outline on edges: the best 3 sides average ACC and none of them is under 0.4 (the 4th can be the unseen edge to
   // a touching card; the shape prior holds it)
   const onEdges = (s: number[]) => { const s3 = [...s].sort((x, y) => y - x); return (s3[0] + s3[1] + s3[2]) / 3 >= ACC && s3[2] >= 0.4; };
-  const why = (q: Q, cv: { s: number[] }) => (shapeDev(q) > 0.08 ? 'size' : !bright(q) ? 'dark' : !onEdges(cv.s) ? 'edges' : clash(q, cards) ? 'overlap' : '');
+  const why = (q: Q, cv: { s: number[] }) => (shapeDev(q) > 0.08 ? 'size' : !bright(q) ? 'dark' : !onEdges(cv.s) ? 'edges' : overlaps(q) ? 'overlap' : '');
   // the flat photo's candidates that pass, best first
   const passing = (cands: Q[]) => {
     const ok: Hit[] = [], rejected: { q: Q; why: string }[] = [];

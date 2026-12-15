@@ -78,10 +78,10 @@ export function FilterRows({ rows, implied, matched, onChange, order = [0, 1, 2,
   );
 }
 
-// Shading icons: a rounded box, filled / striped like the cards (horizontal) / outline. No ids, so stripes are drawn inside the box.
+// Shading icons: a rounded box, filled / striped (vertical, across the shape like the cards) / outline. No ids, so stripes are drawn inside the box.
 // One icon for several values (grid headers): missing number = 1, shape = sharp rectangle on the shapes' bounding box (2..58 x 2..28) (not confused with the oval), colour = text colour, shading = solid. Stripes are clipped by set-icon-clip-* in card-defs.svg.
-// Top and bottom edge of each icon shape (viewBox 0 0 60 30), from src/assets/shape-*.svg.
-const STRIPE_SPAN: Record<string, [number, number]> = { diamond: [2, 28], oval: [3, 27], squiggle: [3, 28], rect: [2, 28] };
+// Left and right edge of each icon shape (viewBox 0 0 60 30), from src/assets/shape-*.svg.
+const STRIPE_SPAN: Record<string, [number, number]> = { diamond: [2, 58], oval: [3, 57], squiggle: [2, 58], rect: [2, 58] };
 // maxH caps the height (tall number stacks shrink to fit a button); edge overrides the outline colour.
 export function MergedIcon({ attrs, vals, maxH = Infinity, edge }: { attrs: number[]; vals: number[]; maxH?: number; edge?: string }) {
   const v = (a: number) => (attrs.includes(a) ? vals[attrs.indexOf(a)] : -1);
@@ -92,16 +92,16 @@ export function MergedIcon({ attrs, vals, maxH = Infinity, edge }: { attrs: numb
       {Array.from({ length: n }, (_, i) => {
         const p = { fill: shading <= 0 ? ink : 'none', stroke: ink, strokeWidth: 4, style: edge ? { stroke: edge } : undefined }; // a var() works in style, not in an attribute
         const name = shape < 0 ? 'rect' : SHAPE_ICON[shape];
-        const [top, bottom] = STRIPE_SPAN[name];
+        const [left, right] = STRIPE_SPAN[name];
         return (
           <g key={i} transform={`translate(0 ${i * 36})`}>
             {shape < 0 ? <rect x="2" y="2" width="56" height="26" {...p} /> : <use href={`#set-shape-${name}`} width="60" height="30" {...p} />}
             {shading === 1 && (
-              // two stripes, evenly spaced with the shape's top and bottom edge
+              // five stripes, evenly spaced with the shape's left and right edge
               <g clipPath={`url(#set-icon-clip-${name})`} stroke={ink} strokeWidth="3">
-                {[1, 2].map((k) => {
-                  const y = top + ((bottom - top) * k) / 3;
-                  return <line key={k} x1="0" x2="60" y1={y} y2={y} />;
+                {[1, 2, 3, 4, 5].map((k) => {
+                  const x = left + ((right - left) * k) / 6;
+                  return <line key={k} x1={x} x2={x} y1="0" y2="30" />;
                 })}
               </g>
             )}
