@@ -33,16 +33,14 @@ export function SharedDefs() {
 
 export const INK = ['#d6293e', '#12935a', '#6f3fd1'] as const; // red, green, purple
 const STRIPE = ['url(#set-stripe-red)', 'url(#set-stripe-green)', 'url(#set-stripe-purple)'] as const;
-const STRIPE_WIDE = ['url(#set-stripe-red-wide)', 'url(#set-stripe-green-wide)', 'url(#set-stripe-purple-wide)'] as const; // half as many stripes
 const SHAPE = ['diamond', 'oval', 'squiggle'] as const;
 const LETTER = ['R', 'G', 'P'] as const;
 const ROWS = [[75], [52.5, 97.5], [30, 75, 120]] as const; // vertical centres of each shape, by count (75 x 37.5 shapes, 7.5 apart)
 
 // One card: a 100 x 150 face with 1-3 shapes. `letters` adds a colour letter in the corners for colour-blind viewers.
-// `small`: for cards drawn about 60 px wide or less, fewer stripes so striped does not read as a light solid.
-export function SetCard({ card, letters = false, width = 100, small = false }: { card: Card; letters?: boolean; width?: number; small?: boolean }) {
+export function SetCard({ card, letters = false, width = 100 }: { card: Card; letters?: boolean; width?: number }) {
   const [count, shape, shading, colour] = card;
-  const fill = shading === 0 ? INK[colour] : shading === 1 ? (small ? STRIPE_WIDE : STRIPE)[colour] : 'none';
+  const fill = shading === 0 ? INK[colour] : shading === 1 ? STRIPE[colour] : 'none';
   return (
     <svg className="set-card" viewBox="0 0 100 150" width={width} height={width * 1.5} role="img" aria-label={describe(card)}>
       <rect x="1" y="1" width="98" height="148" rx="9" fill="#f7f6f1" stroke="#9a9ab0" />

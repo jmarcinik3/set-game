@@ -424,7 +424,7 @@ export default function Solver({ letters }: { letters: boolean }) {
       <div className="tray">
         {ids.map((id) => (
           <button key={id} type="button" className={`pick${lit.includes(id) ? ' hl' : ''}`} aria-label={`Remove ${describe(DECK[id])}`} title="Tap to remove" onClick={(e) => { refocus(e.currentTarget); toggle(id); }}>
-            <SetCard card={DECK[id]} letters={letters} small />
+            <SetCard card={DECK[id]} letters={letters} />
           </button>
         ))}
       </div>

@@ -83,7 +83,7 @@ export function SetsView({
           >
             {s.map((i, k) =>
               has(rev[n], k) ? (
-                <SetCard key={i} card={DECK[ids[i]]} letters={letters} small />
+                <SetCard key={i} card={DECK[ids[i]]} letters={letters} />
               ) : (
                 <button key={i} type="button" className="card-q" aria-label={`Reveal card ${k + 1} of ${s.length}`} title="Tap to reveal this card" onClick={(e) => {
                   // the button goes away: keep focus in the row (next hidden card, else the row itself)

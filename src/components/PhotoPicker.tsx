@@ -549,7 +549,7 @@ export default function PhotoPicker({ shot, epoch, onCards, onFix, onShot, onRem
           />
           <div className="fix-foot">
             {crop && <img className="fix-crop" src={crop} width={48} alt="The card in the photo, straightened" />}
-            {complete && <span className="fix-preview"><SetCard card={edit.draft as unknown as Card} width={48} small /></span>}
+            {complete && <span className="fix-preview"><SetCard card={edit.draft as unknown as Card} width={48} /></span>}
             <div className="palette fix-actions">
               {/* icons: Correct = check, Add / Remove from your cards = plus / minus on a card, Remove from photo = trash */}
               <button type="button" className={cur.checked || cur.fixed ? "primary" : undefined /* purple once this card is checked or corrected */} onClick={changed ? save : confirm} disabled={changed ? !complete : !cur.card} aria-label={changed ? 'Save' : 'Correct'} title={changed ? 'Save' : 'Correct'}>
