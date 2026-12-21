@@ -21,7 +21,7 @@ type Card = { q: Q; score: number };
 type Hit = Card & { R: number; k: number };
 const CW = 100, CH = 155; // a card on the plane (short side first)
 const PLANE: Q = [[0, 0], [CW, 0], [CW, CH], [0, CH]];
-const WORK = 800, CANNY_Q = 0.9, SIGMA = 1, ACC = 0.55, SNAPS = [2, 4, 6, 9, 12], WIDE = 6, GAP_TOP = 6, SHIFT_SCALE = 0.5;
+const WORK = 800, CANNY_Q = 0.9, CANNY_LO = 0.75, LO_MIN = 0.75, SIGMA = 1, ACC = 0.55, SNAPS = [2, 4, 6, 9, 12], WIDE = 6, GAP_TOP = 6, SHIFT_SCALE = 0.5;
 
 // a step of the run, for illustration (the demo page draws them)
 export type Step =
@@ -149,7 +149,42 @@ function planeWarp(img: Img, H: Mat3, max: number): (Img & { back: Mat3 }) | nul
   return { width: W, height: Hh, data: d, back };
 }
 
+// Fallback for photos the grow finder cannot seed (cards the same white as the table, so no outline of its own): the cells
+// that edges at lower cuts enclose. A card's inside minus its symbols is one such cell: card-shaped, mostly rectangle, about
+// the median cell's size. The best cut (most cells) wins; cells over a found card are dropped.
+const CELL_Q = [0.7, 0.5, 0.3], CELL_N = 6, CELL_R = [1, 2, 3];
+function cellCards(full: Img): Q[] {
+  const k = Math.min(1, WORK / Math.max(full.width, full.height)), img = k < 1 ? shrink(full, Math.round(full.width * k), Math.round(full.height * k)) : full;
+  const W = img.width, Hh = img.height, grey = greyOf(img);
+  let best: Q[] = [];
+  for (const [cq, rad] of CELL_Q.flatMap((c) => CELL_R.map((r) => [c, r] as const))) {
+    const edges = canny(grey, W, Hh, cq), wall = new Uint8Array(W * Hh), lab = new Uint8Array(W * Hh), cells: { q: Q; a: number }[] = [];
+    edges.forEach((on, i) => { if (on) for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) { const j = i + dy * W + dx; if (Math.abs(dx) + Math.abs(dy) <= rad && j >= 0 && j < W * Hh) wall[j] = 1; } });
+    for (let s0 = 0; s0 < W * Hh; s0++) {
+      if (wall[s0] || lab[s0]) continue;
+      const st = [s0], px: Pt[] = []; lab[s0] = 1;
+      while (st.length) {
+        const p = st.pop()!, x = p % W, y = (p - x) / W; px.push([x, y]);
+        for (const q of [p + 1, p - 1, p + W, p - W]) if (q >= 0 && q < W * Hh && !wall[q] && !lab[q] && Math.abs((q % W) - x) <= 1) { lab[q] = 1; st.push(q); }
+      }
+      if (px.length < 0.015 * W * Hh || px.length > 0.2 * W * Hh) continue;
+      const r = order(minAreaRect(convexHull(px)).corners), a = Math.abs(area(r)), asp = Math.min(side(r, 0), side(r, 1)) / Math.max(side(r, 0), side(r, 1));
+      if (px.length / a > 0.6 && asp > 0.5 && asp < 0.85) cells.push({ q: r, a });
+    }
+    const med = cells.map((c) => c.a).sort((x, y) => x - y)[cells.length >> 1], got: Q[] = [];
+    for (const c of cells) if (c.a > 0.6 * med && c.a < 1.6 * med && !got.some((g) => inside(g, ctr(c.q)) || inside(c.q, ctr(g)))) got.push(c.q);
+    if (got.length > best.length) best = got;
+  }
+  return best.map((q) => q.map(([x, y]): Pt => [x / k, y / k]));
+}
+
 export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
+  const out = find(full, trace);
+  if (out.length >= CELL_N) return out;
+  const extra = cellCards(full).filter((c) => !out.some((g) => inside(g, ctr(c)) || inside(c, ctr(g))));
+  return [...out, ...extra];
+}
+function find(full: Img, trace?: (s: Step) => void): Q[] {
   // ---------- 1. the 800 px photo and its edges
   const k = Math.min(1, WORK / Math.max(full.width, full.height));
   const img = k < 1 ? shrink(full, Math.round(full.width * k), Math.round(full.height * k)) : full;
@@ -157,10 +192,17 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   trace?.({ kind: 'work', img, k });
   const edges = canny(grey, W, Hh);
   trace?.({ kind: 'edges', edges });
-  const near = new Uint8Array(W * Hh), row = new Uint8Array(W * Hh), wide = new Uint8Array(W * Hh);
-  edges.forEach((on, i) => { if (on) for (const d of [0, -1, 1, -W, W]) if (i + d >= 0 && i + d < W * Hh) near[i + d] = 1; });
-  for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) if (edges[y * W + x]) for (let d = Math.max(0, x - WIDE); d <= Math.min(W - 1, x + WIDE); d++) row[y * W + d] = 1;
-  for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) if (row[y * W + x]) for (let d = Math.max(0, y - WIDE); d <= Math.min(Hh - 1, y + WIDE); d++) wide[d * W + x] = 1;
+  // the edge masks: `near` (edges +-1 px) and `wide` (edges +-WIDE px, both axes)
+  const masks = (e: Uint8Array): { near: Uint8Array<ArrayBuffer>; wide: Uint8Array<ArrayBuffer> } => {
+    const n = new Uint8Array(W * Hh), row = new Uint8Array(W * Hh), w = new Uint8Array(W * Hh);
+    e.forEach((on, i) => { if (on) for (const d of [0, -1, 1, -W, W]) if (i + d >= 0 && i + d < W * Hh) n[i + d] = 1; });
+    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) if (e[y * W + x]) for (let d = Math.max(0, x - WIDE); d <= Math.min(W - 1, x + WIDE); d++) row[y * W + d] = 1;
+    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) if (row[y * W + x]) for (let d = Math.max(0, y - WIDE); d <= Math.min(Hh - 1, y + WIDE); d++) w[d * W + x] = 1;
+    return { near: n, wide: w };
+  };
+  let { near, wide } = masks(edges);
+  const hiMasks = { near, wide };
+  let loMasks: ReturnType<typeof masks> | null = null; // built on the first stall: weak card borders on a pale table
 
   // share of each side (its middle 80%) on the edge mask m
   const coverage = (q: Q, m = near) => {
@@ -278,11 +320,25 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
     // cards around their symbols, for touching cards whose own outline is not closed: areas enclosed by edges of symbol
     // size, in rows of 1-3 alike symbols side by side; a card around each row (short side along the symbol, width =
     // symbol length / 0.64, at 0.85 / 1 / 1.15 times that, long side 1.4-2.1 times the width)
-    ['symbol rows', () => {
-      const wall = new Uint8Array(W * Hh);
-      edges.forEach((on, i) => { if (on) for (const d of [0, -1, 1, -W, W]) if (i + d >= 0 && i + d < W * Hh) wall[i + d] = 1; });
+    ['symbol rows', () => symRows(Uint8Array.from(wallOf(), (v) => 1 - v))],
+  ];
+  function wallOf() {
+    const wall = new Uint8Array(W * Hh);
+    edges.forEach((on, i) => { if (on) for (const d of [0, -1, 1, -W, W]) if (i + d >= 0 && i + d < W * Hh) wall[i + d] = 1; });
+    return wall;
+  }
+  function inkMask() {
+    const d = img.data, N = W * Hh, m = new Uint8Array(N), o = new Uint8Array(N);
+    for (let i = 0; i < N; i++) { const mx = Math.max(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]), mn = Math.min(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); m[i] = (mx - mn) / 255 > 0.25 || grey[i] < 0.5 * medLum ? 1 : 0; }
+    for (let t = 0; t < 2; t++) {
+      for (let y = 1; y < Hh - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x; o[i] = m[i - 1] || m[i + 1] || m[i - W] || m[i + W] || m[i] ? 1 : 0; }
+      m.set(o);
+    }
+    return o;
+  }
+  function symRows(mask: Uint8Array, one = false): Q[] {
       // direction from the pixels' principal axis (a diamond's smallest rectangle can sit at 45 degrees), size from the extent along and across it
-      const syms = regions(Uint8Array.from(wall, (v) => 1 - v), 0.0008 * W * Hh, 0.05 * W * Hh).map((px) => {
+      const syms = regions(mask, 0.0008 * W * Hh, 0.05 * W * Hh).map((px) => {
         let mx = 0, my = 0; for (const [x, y] of px) { mx += x; my += y; } mx /= px.length; my /= px.length;
         let sxx = 0, syy = 0, sxy = 0; for (const [x, y] of px) { sxx += (x - mx) ** 2; syy += (y - my) ** 2; sxy += (x - mx) * (y - my); }
         const t = 0.5 * Math.atan2(2 * sxy, sxx - syy), u = [Math.cos(t), Math.sin(t)];
@@ -307,14 +363,36 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
         if (!c || centres.some((p) => Math.hypot(p[0] - c![0], p[1] - c![1]) < 0.5 * m.w)) return;
         centres.push(c);
         const n = [-m.u[1], m.u[0]];
-        for (const kk of [0.85, 1, 1.15]) for (const r of [1.4, 1.6, 1.85, 2.1]) {
+        for (const kk of one ? [1] : [0.85, 1, 1.15]) for (const r of one ? [1.55] : [1.4, 1.6, 1.85, 2.1]) {
           const S = (kk * m.l) / 0.64, L = r * S;
           out.push(order([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [c![0] + (a * S * m.u[0]) / 2 + (b * L * n[0]) / 2, c![1] + (a * S * m.u[1]) / 2 + (b * L * n[1]) / 2] as Pt)));
         }
       });
       return out;
-    }],
-  ];
+  }
+  // Last resort when fewer than CELL_N cards are found (pale cards on a pale table: no seed passes the brightness and frame
+  // checks): one card per row of ink symbols, at the symbol-to-card ratio of a SET card, not over a found card
+  // card paper is grey-white: most of 25 points inside have little colour (wood, felt and fabric do)
+  const grey_ = (q: Q) => {
+    let n = 0;
+    for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) {
+      const x = Math.round(q[0][0] + (q[1][0] - q[0][0]) * (0.1 + 0.2 * i) + (q[3][0] - q[0][0]) * (0.1 + 0.2 * j)), y = Math.round(q[0][1] + (q[1][1] - q[0][1]) * (0.1 + 0.2 * i) + (q[3][1] - q[0][1]) * (0.1 + 0.2 * j));
+      if (x < 0 || y < 0 || x >= W || y >= Hh) continue;
+      const o = (y * W + x) * 4, mx = Math.max(img.data[o], img.data[o + 1], img.data[o + 2]), mn = Math.min(img.data[o], img.data[o + 1], img.data[o + 2]);
+      if ((mx - mn) / (mx || 1) < 0.2) n++;
+    }
+    return n >= 11;
+  };
+  const inkCards = (have: Q[], over?: (q: Q, ks: Card[]) => boolean): Q[] => {
+    const got: Card[] = [], ink = inkMask();
+    // a card's border crosses no symbol
+    const clean = (q: Q) => { let n = 0, on = 0; for (let k = 0; k < 4; k++) for (let t = 0; t < 1; t += 0.02) { const x = Math.round(q[k][0] + (q[(k + 1) % 4][0] - q[k][0]) * t), y = Math.round(q[k][1] + (q[(k + 1) % 4][1] - q[k][1]) * t); if (x >= 0 && y >= 0 && x < W && y < Hh) { n++; on += ink[y * W + x]; } } return on < 0.03 * n; };
+    for (const q of symRows(ink, true).map(order)) {
+      const ks = [...have.map((h) => ({ q: h, score: 1 })), ...got];
+      if (bright(q) && grey_(q) && clean(q) && !(over ? over(q, ks) : ks.some((c) => inside(c.q, ctr(q)) || inside(q, ctr(c.q))))) got.push({ q, score: 0 });
+    }
+    return got.map((c) => c.q);
+  };
   // each candidate snapped at every distance in SNAPS: its best result that is card-shaped, bright and framed (symbol rows
   // skips framed: its cards touch, or lie on a light table)
   const seedCands: { q: Q; by: string; score: number }[] = [];
@@ -330,7 +408,7 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   trace?.({ kind: 'seeds', cands: seedCands });
   const seed = [...seedCands].sort((a, b) => b.score - a.score)[0];
   trace?.({ kind: 'seed', q: seed?.q ?? null });
-  if (!seed) { trace?.({ kind: 'done', quads: [] }); return []; }
+  if (!seed) { const q = inkCards([]); trace?.({ kind: 'done', quads: q }); return q.map((c) => c.map(([x, y]): Pt => [x / k, y / k])); }
   const H0 = fitH(seed.q, PLANE), Hi0 = fitH(PLANE, seed.q);
   if (!H0 || !Hi0) { trace?.({ kind: 'done', quads: [] }); return []; } // a seed with coincident corners has no plane
   const cards: Card[] = [{ q: seed.q, score: seed.score }];
@@ -387,7 +465,7 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   const brightAsCards = (q: Q) => { const r = cards.map((c) => ring(c.q)).sort((x, y) => x - y); return ring(q) > (medLum + r[r.length >> 1]) / 2; };
   // photo area and side ratio against the nearest found card's: early on the plane comes from the seed alone, so a half-card shape far off
   // (a card split in two, a strip of packaging, a deck's edge) can still map to card size on it
-  const areaOk = (q: Q, lo = 0.65) => { const c = ctr(q); let n = cards[0]; for (const k of cards) if (Math.hypot(ctr(k.q)[0] - c[0], ctr(k.q)[1] - c[1]) < Math.hypot(ctr(n.q)[0] - c[0], ctr(n.q)[1] - c[1])) n = k; const r = Math.abs(area(q)) / Math.abs(area(n.q)), asp = (x: Q) => { const u = (side(x, 0) + side(x, 2)) / 2, v = (side(x, 1) + side(x, 3)) / 2; return Math.min(u, v) / Math.max(u, v); }; return r > lo && r < 1.6 && Math.abs(asp(q) / asp(n.q) - 1) < 0.25; };
+  const areaOk = (q: Q, lo = 0.65) => { const c = ctr(q); let n = cards[0]; for (const k of cards) if (Math.hypot(ctr(k.q)[0] - c[0], ctr(k.q)[1] - c[1]) < Math.hypot(ctr(n.q)[0] - c[0], ctr(n.q)[1] - c[1])) n = k; const r = Math.abs(area(q)) / Math.abs(area(n.q)), asp = (x: Q) => { const u = (side(x, 0) + side(x, 2)) / 2, v = (side(x, 1) + side(x, 3)) / 2; return Math.min(u, v) / Math.max(u, v); }; const as = cards.map((k) => asp(k.q)).sort((x, y) => x - y), md = as[as.length >> 1]; return r > lo && r < 1.6 && (Math.abs(asp(q) / asp(n.q) - 1) < 0.25 || Math.abs(asp(q) / md - 1) < 0.15); }; // the nearest card can itself be a skewed fit: the median aspect is the second witness
   const why = (q: Q, cv: { s: number[] }, tol = 0.08) => (shapeDev(q) > tol ? 'size' : !areaOk(q) ? 'area' : !brightAsCards(q) ? 'dark' : !onEdges(cv.s) ? 'edges' : overlaps(q) ? 'overlap' : '');
   // the flat photo's candidates that pass, best first
   const passing = (cands: Q[]) => {
@@ -471,7 +549,14 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
     for (const c of ok) if (!overlaps(c.q, add)) add.push(c); // one batch: two outlines half over the same card
     trace?.({ kind: 'check', added: add.map((c) => c.q), rejected });
     if (!add.length) {
-      const gs = guesses(), c = fillGap(gs);
+      const gs = guesses();
+      let c = fillGap(gs);
+      if (!c) { // weak borders: the same search on a lower-threshold edge map (CANNY_LO), masks swapped for this call only
+        loMasks ??= masks(canny(grey, W, Hh, CANNY_LO));
+        ({ near, wide } = loMasks); fitMemo.clear();
+        try { c = fillGap(gs); if (c && coverage(c.q).mean < LO_MIN) c = null; } finally { ({ near, wide } = hiMasks); fitMemo.clear(); }
+        if (c) c = { ...c, score: coverage(c.q).mean }; // later steps score on the normal map
+      }
       // the region detector's outline at the guess's centre (what a tap finds), when it passes and lies more on edges: a
       // guess snapped from a pose can keep a fraction of a card of table
       const [t] = c ? outlines(img, { p: ctr(c.q), known: cards.map((o) => o.q) }) : [], tq = t && order(t as Q), tv = tq && coverage(tq);
@@ -495,6 +580,13 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
     for (const k of hit) cards.splice(cards.indexOf(k), 1);
     cards.push({ q: c.q, score: c.score }); loose.push(c.q);
   }
+  // seeds the grow never reached (small or low-res photos): the best first, if about the seed's size and clear of the cards
+  for (const c of [...seedCands].sort((x, y) => y.score - x.score)) {
+    const a = qa(c.q);
+    if (c.by === 'outlines' || a < 0.7 * A0 || a > 1.4 * A0 || c.score < 0.5 || overlaps(c.q) || !framed(c.q)) continue;
+    cards.push({ q: c.q, score: c.score }); loose.push(c.q);
+  }
+  if (cards.length < CELL_N) for (const q of inkCards(cards.map((c) => c.q), overlaps)) { cards.push({ q, score: 0 }); loose.push(q); }
   trace?.({ kind: 'loose', added: loose });
   const quads = cards.map((c) => c.q.map(([x, y]): Pt => [x / k, y / k]));
   trace?.({ kind: 'done', quads });
