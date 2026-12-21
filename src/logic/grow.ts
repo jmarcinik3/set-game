@@ -385,7 +385,10 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   // grown cards: also above halfway from the photo median to the found cards' median ring (a table that fills most of the
   // photo sits at the photo median, so speckled granite passes `bright` alone)
   const brightAsCards = (q: Q) => { const r = cards.map((c) => ring(c.q)).sort((x, y) => x - y); return ring(q) > (medLum + r[r.length >> 1]) / 2; };
-  const why = (q: Q, cv: { s: number[] }, tol = 0.08) => (shapeDev(q) > tol ? 'size' : !brightAsCards(q) ? 'dark' : !onEdges(cv.s) ? 'edges' : overlaps(q) ? 'overlap' : '');
+  // photo area and side ratio against the nearest found card's: early on the plane comes from the seed alone, so a half-card shape far off
+  // (a card split in two, a strip of packaging, a deck's edge) can still map to card size on it
+  const areaOk = (q: Q, lo = 0.65) => { const c = ctr(q); let n = cards[0]; for (const k of cards) if (Math.hypot(ctr(k.q)[0] - c[0], ctr(k.q)[1] - c[1]) < Math.hypot(ctr(n.q)[0] - c[0], ctr(n.q)[1] - c[1])) n = k; const r = Math.abs(area(q)) / Math.abs(area(n.q)), asp = (x: Q) => { const u = (side(x, 0) + side(x, 2)) / 2, v = (side(x, 1) + side(x, 3)) / 2; return Math.min(u, v) / Math.max(u, v); }; return r > lo && r < 1.6 && Math.abs(asp(q) / asp(n.q) - 1) < 0.25; };
+  const why = (q: Q, cv: { s: number[] }, tol = 0.08) => (shapeDev(q) > tol ? 'size' : !areaOk(q) ? 'area' : !brightAsCards(q) ? 'dark' : !onEdges(cv.s) ? 'edges' : overlaps(q) ? 'overlap' : '');
   // the flat photo's candidates that pass, best first
   const passing = (cands: Q[]) => {
     const ok: Hit[] = [], rejected: { q: Q; why: string }[] = [];
@@ -434,7 +437,7 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
         const sn = snapAll(q0, SNAPS);
         for (const [j, R] of SNAPS.entries()) {
           const q = fitQ(sn[j]), cv = coverage(q);
-          if (why(q, cv) || (best && cv.mean <= best.k)) continue;
+          if (why(q, cv) || !areaOk(q, 0.75) || (best && cv.mean <= best.k)) continue;
           best = { q, score: cv.mean, R, k: cv.mean };
         }
       }
@@ -487,6 +490,7 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   for (const c of seedCands) {
     if (c.by !== 'outlines' || !onEdges(coverage(c.q).s)) continue;
     const a = qa(c.q), hit = cards.filter((k) => clash(c.q, [k]));
+    if (!hit.length && !areaOk(c.q)) continue; // a strip of packaging, half a card
     if (hit.length && (a < 0.7 * A0 || a > 1.4 * A0 || hit.some((k) => qa(k.q) >= 0.7 * a))) continue;
     for (const k of hit) cards.splice(cards.indexOf(k), 1);
     cards.push({ q: c.q, score: c.score }); loose.push(c.q);
