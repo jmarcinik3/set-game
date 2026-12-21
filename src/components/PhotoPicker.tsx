@@ -134,7 +134,7 @@ export default function PhotoPicker({ shot, epoch, onCards, onFix, onShot, onRem
   cards.current = onCards;
   const up = (s: Shot) => (mine.current = s);
   useEffect(() => {
-    if (shot === mine.current) return;
+    if (shot === mine.current) return void (mine.current = null); // consumed: a later redo to this same shot is a swap
     setEdit(null);
     setTip(null);
   }, [shot]);
@@ -152,7 +152,7 @@ export default function PhotoPicker({ shot, epoch, onCards, onFix, onShot, onRem
   // Paste an image anywhere on the page (not while typing).
   const readRef = useRef<(f: File | undefined, example?: boolean) => Promise<void>>(async () => {});
   const hasTable = useRef(false); // a photo or picked cards: the tour then keeps them instead of loading the example
-  hasTable.current = !!shot || count > 0;
+  hasTable.current = !!shot || !!pending || count > 0; // a photo being read counts too: the tour must not replace it
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       if ((e.target instanceof Element && e.target.closest('input, textarea')) || document.querySelector('[aria-modal="true"]')) return;
@@ -285,12 +285,13 @@ export default function PhotoPicker({ shot, epoch, onCards, onFix, onShot, onRem
       if (my !== seq.current) return bmp.close();
       const k = Math.min(1, MAX / Math.max(bmp.width, bmp.height));
       const canvas = document.createElement('canvas');
-      canvas.width = Math.round(bmp.width * k);
-      canvas.height = Math.round(bmp.height * k);
+      canvas.width = Math.max(1, Math.round(bmp.width * k)); // a 0-px side would make getImageData throw
+      canvas.height = Math.max(1, Math.round(bmp.height * k));
       const ctx = canvas.getContext('2d')!;
       ctx.fillStyle = '#fff'; // transparent screenshots: white, not black ink
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      bmp.close(); // the decoded phone photo is large: free it now, not at GC
       const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const url = canvas.toDataURL('image/jpeg', 0.8);
       const { width: w, height: h } = canvas;

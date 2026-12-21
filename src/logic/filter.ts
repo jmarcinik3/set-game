@@ -32,10 +32,12 @@ export function parse(query: string): Parsed {
     }
     const vs = alts.map((w) => valueOf(w, a));
     const r = rows[a];
-    if (neg) r.exc = uniq([...r.exc, ...vs]);
+    // "!a|b" beside a positive token of the same row ("red|green !purple") excludes a and b; alone it is "neither"
+    if (neg || (bang && r.inc.length && !r.not)) r.exc = uniq([...r.exc, ...vs]);
+    else if (bang) { r.inc = uniq([...r.inc, ...vs]); r.not = true; }
     else {
+      if (r.not) { r.exc = uniq([...r.exc, ...r.inc]); r.inc = []; r.not = false; }
       r.inc = uniq([...r.inc, ...vs]);
-      if (bang) r.not = true;
     }
   }
   return { rows, loose };

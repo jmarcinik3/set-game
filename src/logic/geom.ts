@@ -72,5 +72,7 @@ export function minAreaRect(hull: readonly Pt[]): { corners: Pt[]; area: number 
       best = { corners: [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)], area: a };
     }
   }
+  // A hull of one repeated point has no edge to align to: a zero-area rect at that point (callers index corners).
+  if (!best.corners.length && hull.length) best = { corners: [hull[0], hull[0], hull[0], hull[0]], area: 0 };
   return best;
 }

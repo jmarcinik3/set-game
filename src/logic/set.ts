@@ -44,13 +44,15 @@ export function explain(a: Card, b: Card, c: Card): string {
 }
 
 // Every set among `cards`, as index triples i < j < k. Looks up each pair's completing card: O(n^2).
+// Repeated cards: each copy is its own index, and two identical cards never make a set.
 export function findSets(cards: readonly Card[]): Triple[] {
-  const at = new Map(cards.map((c, i) => [cardId(c), i]));
+  const at = new Map<number, number[]>();
+  cards.forEach((c, i) => at.set(cardId(c), [...(at.get(cardId(c)) ?? []), i]));
   const found: Triple[] = [];
   for (let i = 0; i < cards.length; i++) {
     for (let j = i + 1; j < cards.length; j++) {
-      const k = at.get(cardId(third(cards[i], cards[j])));
-      if (k !== undefined && k > j) found.push([i, j, k]);
+      if (sameCard(cards[i], cards[j])) continue;
+      for (const k of at.get(cardId(third(cards[i], cards[j]))) ?? []) if (k > j) found.push([i, j, k]);
     }
   }
   return found;

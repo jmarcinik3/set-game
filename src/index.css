@@ -426,6 +426,7 @@ html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card
   .app-nav button { flex: 1; margin: 0; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; position: relative; padding: 0; -webkit-tap-highlight-color: transparent; } /* no padding: the icon keeps its 24px, matching the .nav-ink copy */
   .app-nav button:focus-visible { outline-offset: -4px; }
   .toast { bottom: calc(64px + var(--nav-pad)); } /* above the nav */
+  body:has(.fix-panel) .toast { top: calc(12px + env(safe-area-inset-top)); bottom: auto; } /* the correction panel's buttons sit low on the phone: keep them clear */
   /* the current page's colour comes from .nav-ink (below), so it can slide */
   .app-nav .badge { position: absolute; top: 2px; left: calc(50% + 8px); min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box; border-radius: 9px; background: var(--accent); color: var(--bg); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
   .app-nav svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }

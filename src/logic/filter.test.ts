@@ -18,6 +18,12 @@ describe('filter language', () => {
     expect(count('red oval', true)).toBe(45); // any row: 27 + 27 - 9
     expect(count('-ov')).toBe(54); // loose negative prefix
     expect(count('!ov')).toBe(54); // "!" excludes loose words too
+    // "!" beside a positive token of the same row excludes, in either order
+    expect(count('red|green !purple')).toBe(54);
+    expect(count('red !green')).toBe(27);
+    expect(count('!green red')).toBe(27);
+    expect(DECK.filter((c) => matches(c, parse('red !green'))).every((c) => c[3] === 0)).toBe(true);
+    expect(count('!red !green')).toBe(27); // two "neither" tokens: purple
   });
   it('compares with the picked cards', () => {
     const picks: Card[] = [[0, 0, 0, 0], [1, 1, 1, 0]];

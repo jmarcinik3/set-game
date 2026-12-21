@@ -53,13 +53,17 @@ export default function App() {
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#efeadb' : '#1b1824'); // phone browser bar
     // the favicon follows the page's theme, not only the system's: keep or drop its dark-mode rule
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    let live = true; // the theme changed while the file loaded: that stale icon must not win
     fetch('./favicon.svg')
       .then((r) => r.text())
       .then((svg) => {
         const forced = svg.replace(/@media \(prefers-color-scheme:dark\)\{(\.tile\{[^}]*\})\}/, theme === 'dark' ? '$1' : '');
-        if (icon && forced !== svg) icon.href = `data:image/svg+xml,${encodeURIComponent(forced)}`;
+        if (live && icon && forced !== svg) icon.href = `data:image/svg+xml,${encodeURIComponent(forced)}`;
       })
       .catch(() => {}); // offline: the system-themed icon stays
+    return () => {
+      live = false;
+    };
   }, [theme]);
   const next = theme === 'dark' ? 'light' : 'dark';
 

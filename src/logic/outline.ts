@@ -300,9 +300,11 @@ function outlinesWith(img: Img, at?: { p: Pt; known: Pt[][] } | null, o: Opts = 
   const cands: Cand[] = [];
   // Score: aspect inside [a0, a1] (falls off over 0.3 outside), fills its box, mostly white, edges along it, typical size.
   const g = (v: number, wid: number) => Math.exp(-((v / wid) ** 2));
-  const scoreOf = (c: Cand, a0: number, a1: number) =>
-    g(Math.max(0, a0 - c.aspect, c.aspect - a1), 0.3) * Math.min(1, c.fill / 0.95) ** 4 * Math.min(1, c.white / 0.6) ** 2 *
-    (0.5 + 0.5 * c.edge) * (cardArea ? g(Math.log(c.size / cardArea), 0.5) : 1);
+  const scoreOf = (c: Cand, a0: number, a1: number) => {
+    const v = g(Math.max(0, a0 - c.aspect, c.aspect - a1), 0.3) * Math.min(1, c.fill / 0.95) ** 4 * Math.min(1, c.white / 0.6) ** 2 *
+      (0.5 + 0.5 * c.edge) * (cardArea ? g(Math.log(c.size / cardArea), 0.5) : 1);
+    return Number.isFinite(v) ? v : 0; // a zero-area blob (a 1 px line) has fill 0/0: NaN would pass the score bar
+  };
   const add = (px: number[], s: ReturnType<typeof shape>, r = 0) => {
     if (r) { // an eroded blob: push each corner back out by r (along the diagonal from the centre)
       const cx = s.quad.reduce((a, p) => a + p[0], 0) / 4, cy = s.quad.reduce((a, p) => a + p[1], 0) / 4;

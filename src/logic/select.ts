@@ -3,7 +3,7 @@
 // the comparator sort is kept, as its order with NaN differs.
 export const sorted = (a: ArrayLike<number>): ArrayLike<number> => {
   const t = Float64Array.from(a);
-  for (let i = 0; i < t.length; i++) if (t[i] !== t[i]) return Array.from(a).sort((x, y) => x - y);
+  for (let i = 0; i < t.length; i++) if (t[i] !== t[i]) return Array.from(a).sort((x, y) => (x !== x ? (y !== y ? 0 : 1) : y !== y ? -1 : x - y)); // NaN last
   return t.sort();
 };
 // the element at sorted index k, in O(n) (quickselect on a copy); same value as sorting

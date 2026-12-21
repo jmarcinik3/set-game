@@ -135,6 +135,7 @@ export default function Solver({ letters }: { letters: boolean }) {
   const undo = () => {
     if (!past.length) return;
     setFuture((f) => [{ picked, shot }, ...f]);
+    paint.current = null; setFrozen(null); // a drag still held: its end would put the undone picks back
     setEpoch((n) => n + 1);
     setPickedRaw(past[past.length - 1].picked);
     setShot(past[past.length - 1].shot);
@@ -146,6 +147,7 @@ export default function Solver({ letters }: { letters: boolean }) {
   const redo = () => {
     if (!future.length) return;
     setPast((p) => capped([...p, { picked, shot }]));
+    paint.current = null; setFrozen(null); // a drag still held: its end would put the undone picks back
     setEpoch((n) => n + 1);
     setPickedRaw(future[0].picked);
     setShot(future[0].shot);
@@ -169,7 +171,7 @@ export default function Solver({ letters }: { letters: boolean }) {
   const undoRef = useRef({ undo, redo, sync });
   undoRef.current = { undo, redo, sync };
   useEffect(() => {
-    const onStorage = (e: StorageEvent) => e.key === TABLE_KEY && undoRef.current.sync(loadStored());
+    const onStorage = (e: StorageEvent) => e.key === TABLE_KEY && dirty.current && undoRef.current.sync(loadStored()); // an unchanged shared link keeps its cards
     addEventListener('storage', onStorage);
     return () => removeEventListener('storage', onStorage);
   }, []);
@@ -250,7 +252,7 @@ export default function Solver({ letters }: { letters: boolean }) {
   const rels = toks.map((t) => /^(same|diff):(.*)$/.exec(t)).filter((m) => m !== null);
   const relAttr = (w: string) => ATTR_NAMES.indexOf(w === 'colour' ? 'color' : w);
   if (rels.length && !ids.length) hints.push('same: and diff: need picked cards. Pick some first.');
-  for (const m of rels) if (relAttr(m[2]) < 0) hints.push(`"${m[2]}" is not an attribute: use number, shape, shading or color`);
+  for (const m of rels) if (m[2] && relAttr(m[2]) < 0) hints.push(`"${m[2]}" is not an attribute: use number, shape, shading or color`);
   const cardWords = ['1', '2', '3', ...ATTRS.flatMap((a) => VALUES[a].flatMap((n) => [n, `${n}s`]))];
   for (const l of parsed.loose)
     if (!/^(same|diff):/.test(l.raw) && !l.alts.some((w) => cardWords.some((n) => n.startsWith(w)))) hints.push(`"${l.raw}" matches no card`);
@@ -481,7 +483,7 @@ export default function Solver({ letters }: { letters: boolean }) {
           shot={shot}
           epoch={epoch}
           onCards={(found, s) => {
-            setInput('photo'); // a new photo shows
+            paint.current = null; setFrozen(null); setInput('photo'); // a drag still held would overwrite this read's picks with its own
             const next = found.length ? new Set(found) : picked; // nothing read: keep the picks
             const replaced = found.length > 0 && picked.size > 0 && !sameSet(next, picked);
             commit(next, picked, s);

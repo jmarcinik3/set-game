@@ -86,6 +86,13 @@ suite('findSets', () => {
       expect(isSet(layout[i], layout[j], layout[k])).toBe(true);
     }
   });
+  it('handles repeated cards: copies count apart, identical cards never make a set', () => {
+    expect(findSets([DECK[0], DECK[0], DECK[0]])).toEqual([]);
+    expect(findSets([DECK[0], DECK[1], DECK[2], DECK[2]])).toEqual([
+      [0, 1, 2],
+      [0, 1, 3],
+    ]);
+  });
 });
 
 suite('known facts', () => {

@@ -34,8 +34,11 @@ export function Tour({ steps, onClose }: { steps: TourStep[]; onClose: () => voi
     const measure = (scroll = false) => {
       // the first match on screen: the Sets list, or on a phone's other tab the Sets nav button
       const all = [...document.querySelectorAll(`[data-tour="${step.target}"]`)];
-      const el = all.find((e) => e.getClientRects().length) ?? all[0];
-      if (!el) return setBox(null);
+      const el = all.find((e) => e.getClientRects().length); // none on screen yet: its tab is still switching, keep the last box
+      if (!el) {
+        if (!all.length) setBox(null); // no such target at all: the card goes to the middle
+        return;
+      }
       // Phone: the fixed bottom nav covers the viewport's foot
       const nav = document.querySelector('.app-nav');
       const floor = nav && getComputedStyle(nav).position === 'fixed' ? nav.getBoundingClientRect().top : window.innerHeight;
@@ -49,7 +52,7 @@ export function Tour({ steps, onClose }: { steps: TourStep[]; onClose: () => voi
       // the card below the target if it fits above the nav, else above it, else over its foot (height of the card as last shown)
       const h = (card.current?.offsetHeight ?? 190) + 16;
       const at = bottom + h < floor ? 'below' : top - h > ceil ? 'above' : 'sheet';
-      setBox({ left: r.left + window.scrollX, top: top + window.scrollY, width: r.width, height: bottom - top, at, floor: floor + window.scrollY });
+      if (bottom <= top) setBox(null); else setBox({ left: r.left + window.scrollX, top: top + window.scrollY, width: r.width, height: bottom - top, at, floor: floor + window.scrollY }); // scrolled off screen: no spotlight, card to the middle
     };
     dispatchEvent(new CustomEvent('set-tour-step', { detail: step.target })); // Solver shows the tab / input that holds the target
     measure(true);
@@ -70,7 +73,7 @@ export function Tour({ steps, onClose }: { steps: TourStep[]; onClose: () => voi
       if (e.key === 'Tab') {
         // keep Tab inside the card
         const bs = [...(card.current?.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"])') ?? [])];
-        bs[(bs.indexOf(document.activeElement as HTMLElement) + (e.shiftKey ? -1 : 1) + bs.length) % bs.length]?.focus();
+        const at = bs.indexOf(document.activeElement as HTMLElement); bs[at < 0 ? (e.shiftKey ? bs.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + bs.length) % bs.length]?.focus(); // focus off the card (-1, e.g. on the dimmed page): Tab takes the first, Shift+Tab the last
       } else if (e.key === 'Escape') onClose();
       else if (e.key === 'Enter' && e.target instanceof HTMLButtonElement) return; // Enter activates the focused button (Skip, Back)
       else if (e.key === 'ArrowRight' || e.key === 'Enter') {
