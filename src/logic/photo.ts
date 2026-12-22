@@ -350,7 +350,7 @@ export interface Shade { w: number; h: number; v: Float32Array; ink: number; pap
 
 // Measurements of a canonical card (see warp), or null when there is no readable ink.
 // trace (debug, e.g. a steps page): called with each intermediate result; it must not change them
-// pale: the retry for a pale card (see the ink cut below)
+// pale: the second read with a looser ink cut (see below)
 export function features(card: Img, trace?: (step: string, data: Record<string, unknown>) => void, pale = false): Features | null {
   const at = (x: number, y: number, k: number) => card.data[(y * CW + x) * 4 + k];
   // Card white from a band just inside the edge: cancels lighting and colour cast.
@@ -394,14 +394,14 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
   }
   const dark = (x: number, y: number) => raw(x, y) / gain[y * CW + x];
   trace?.('white', { bg, raw: rawA, gain });
-  // Ink cut: 0.75. When no symbol layout fits that ink (faint outlines on a pale card), one retry with the cut halfway
-  // between the card white and the card's darkest ink (its 0.5th percentile of darkness). On 202 labelled
-  // real cards this reads the 2 cards that read nothing before and changes no other card.
+  // Ink cut: 0.75. One second read with a looser cut, 0.9 or halfway between the card white and the card's darkest ink
+  // (its 0.5th percentile of darkness) if that is higher, when no symbol layout fits the ink (faint outlines on a pale
+  // card) or the three counts disagree (glare or blur faded part of a symbol; see the end of this function).
   let cut = 0.75;
   if (pale) {
     const dv: number[] = [];
     for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) dv.push(dark(x, y));
-    cut = Math.max(0.75, (1 + select(dv, Math.floor(dv.length * 0.005))) / 2);
+    cut = Math.max(0.9, (1 + select(dv, Math.floor(dv.length * 0.005))) / 2);
   }
   const ink = new Uint8Array(CW * CH);
   for (let y = Y0; y < Y1; y++) {
@@ -572,7 +572,13 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
   const shading: [number, number, number] = [0, 0, 0];
   for (const v of tones) shading[shadeOf(v)] += 1 / tones.length;
   if (!tones.length) shading[2] = 1;
-  return { count: real.length, shape: score as [number, number, number], shading, tones, masks, ink: ink.slice(), checks: [fitN, countBlobs(ink), countLayout(card)], colour: colourE(inks), inks, cost: fit.cost };
+  const checks = [fitN, countBlobs(ink), countLayout(card)];
+  // The counts disagree: the second read wins only when all of its counts agree.
+  if (!pale && checks.some((n) => n !== real.length)) {
+    const again = features(card, undefined, true);
+    if (again?.checks?.every((n) => n === again.count)) return again;
+  }
+  return { count: real.length, shape: score as [number, number, number], shading, tones, masks, ink: ink.slice(), checks, colour: colourE(inks), inks, cost: fit.cost };
 }
 
 // Feature thresholds tuned on the synthetic fixtures (see photo.test.ts); real photos may need retuning.

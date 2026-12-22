@@ -117,6 +117,24 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
     }
   });
 
+  it('reads a symbol whose outline is half faded by glare', () => {
+    const { img, truth } = scene({ seed: 5, cards: DECK.filter((c) => c[0] === 1 && c[1] === 0 && c[2] === 2), light: 0, noise: 0, rotate: 0, perspective: 0 });
+    for (const { card, corners: q } of truth) {
+      const len = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+      const c = warp(img, len(q[0], q[1]) > len(q[1], q[2]) ? [q[1], q[2], q[3], q[0]] : q);
+      const white = [0, 1, 2].map((k) => c.data[(75 * 100 + 8) * 4 + k]);
+      for (let y = 75; y < 150; y++) {
+        for (let x = 50; x < 100; x++) {
+          // keeps the ink's hue, its darkest channel at 0.8 of the paper
+          const i = (y * 100 + x) * 4, dark = 1 - Math.min(...white.map((w, k) => c.data[i + k] / w));
+          if (dark > 0.2) for (let k = 0; k < 3; k++) c.data[i + k] = white[k] - ((white[k] - c.data[i + k]) * 0.2) / dark;
+        }
+      }
+      const f = features(flatten(c));
+      expect(f && classify(f), String(card)).toEqual(card);
+    }
+  });
+
   it("does not count a hard shadow in a card's corner as a symbol", () => {
     const { img, truth } = scene({ seed: 5, cards: DECK.filter((c) => c[0] === 0).slice(0, 12), light: 0, noise: 0, rotate: 0, perspective: 0 });
     for (const { card, corners: q } of truth) {
