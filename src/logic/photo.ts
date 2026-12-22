@@ -395,13 +395,13 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
   const dark = (x: number, y: number) => raw(x, y) / gain[y * CW + x];
   trace?.('white', { bg, raw: rawA, gain });
   // Ink cut: 0.75. When no symbol layout fits that ink (faint outlines on a pale card), one retry with the cut halfway
-  // between the card white and the card's darkest ink (its 0.5th percentile of darkness), at most 0.9. On 202 labelled
+  // between the card white and the card's darkest ink (its 0.5th percentile of darkness). On 202 labelled
   // real cards this reads the 2 cards that read nothing before and changes no other card.
   let cut = 0.75;
   if (pale) {
     const dv: number[] = [];
     for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) dv.push(dark(x, y));
-    cut = Math.min(0.9, Math.max(0.75, (1 + select(dv, Math.floor(dv.length * 0.005))) / 2));
+    cut = Math.max(0.75, (1 + select(dv, Math.floor(dv.length * 0.005))) / 2);
   }
   const ink = new Uint8Array(CW * CH);
   for (let y = Y0; y < Y1; y++) {
@@ -450,13 +450,13 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
   const fit = fitLayout(spans);
   if (!fit) return pale ? null : features(card, trace, true);
   const fitN = fit.n;
-  // Each symbol: the symbol entries in its band (plus 3 for a slightly off fit), then the narrow tips (diamond points,
+  // Each symbol: the symbol entries in its band, then the narrow tips (diamond points,
   // squiggle ends) up to a quarter symbol past the band and never past the middle of a gap: a smudge would join it.
   const { lo: A0, hi: A1 } = AXES[fit.axis], [l, h] = [lo[fit.axis], hi[fit.axis]];
   const real: { x0: number; x1: number; y0: number; y1: number }[] = [];
   for (const [b0, b1] of bands(fit)) {
     let s0 = Infinity, s1 = -1, c0 = Infinity, c1 = -1;
-    for (let t = Math.max(A0, b0 - 3); t < Math.min(A1, b1 + 3); t++) {
+    for (let t = Math.max(A0, b0); t < Math.min(A1, b1); t++) {
       if (h[t] - l[t] < 15) continue;
       s0 = Math.min(s0, t); s1 = Math.max(s1, t); c0 = Math.min(c0, l[t]); c1 = Math.max(c1, h[t]);
     }
@@ -554,13 +554,11 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
     const pts: Pt[] = [];
     for (let j = 1; j < bh - 1; j++) for (let i = 1; i < bw - 1; i++) if (opened(i, j)) pts.push([i, j]);
     const m = normalise(pts, opened);
-    // the paper round the symbol: the frames 4 and 5 px outside its box, so a shadow on the card counts for both
+    // the paper round the symbol: the frame 4 px outside its box, so a shadow on the card counts for both
     const paper: number[] = [];
-    for (const k of [4, 5]) {
-      const x0 = Math.max(8, b.x0 - k), x1 = Math.min(CW - 9, b.x1 + k), y0 = Math.max(8, b.y0 - k), y1 = Math.min(CH - 9, b.y1 + k);
-      for (let x = x0; x <= x1; x++) paper.push(dark(x, y0), dark(x, y1));
-      for (let y = y0; y <= y1; y++) paper.push(dark(x0, y), dark(x1, y));
-    }
+    const x0 = Math.max(8, b.x0 - 4), x1 = Math.min(CW - 9, b.x1 + 4), y0 = Math.max(8, b.y0 - 4), y1 = Math.min(CH - 9, b.y1 + 4);
+    for (let x = x0; x <= x1; x++) paper.push(dark(x, y0), dark(x, y1));
+    for (let y = y0; y <= y1; y++) paper.push(dark(x0, y), dark(x1, y));
     const sh: Shade = { w: b.x1 - b.x0 + 1, h: b.y1 - b.y0 + 1, v: sv, ink: inkV.length ? median(inkV) : 0.5, paper: median(paper) };
     const tn = hasInterior(sh) ? tone(sh) : null;
     if (tn) tones.push(tn);

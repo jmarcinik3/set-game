@@ -1,21 +1,20 @@
 // Card outlines by growing from one sure card. Pure: ImageData-shaped pixels in, quads (image px, short side first) out.
 //
-// 1. Work at 800 px. Canny edges (blur 1, the top 10% of edge strength), also thickened 1 px (`near`, for snapping and
-//    scoring) and 6 px (`wide`, for ranking rough guesses).
-// 2. Seed: candidates of two finders (the region detector `outlines`, white blobs), each snapped to the edges; the best outline that is card-shaped, bright inside and framed (darker outside on 2+
-//    sides) is the first card. It gives the table's perspective H: photo -> plane, a card = 100 x 155 on the plane.
+// 1. Work at 800 px. Canny edges (blur 1, the top 10% of edge strength), also thickened 1 px (`near`, for snapping and scoring).
+// 2. Seed: the candidates of the region detector `outlines`, each snapped to the edges; the best outline that is
+//    card-shaped, bright inside and framed (darker outside on 2+ sides) is the first card. It gives the table's
+//    perspective H: photo -> plane, a card = 100 x 155 on the plane.
 // 3. Grow, one step: warp the photo flat with H, run `outlines` on it, map its candidates back and snap them; every one
-//    that passes is added, best first, no overlaps. When none passes, guess one grid step past each pair of found cards
-//    (the 8 neighbours while there is only one card), rank 75 poses per guess on `wide`, snap the best 6. Then refit H
-//    (least squares over every card, each a 100 x 155 rectangle on the plane, weighted by its outline score squared).
-// Pass: enough of the outline on edges, bright inside, no overlap; the shape prior (within 8% of the found cards' median size,
-// 4 degrees at a corner; else a found-card-sized rectangle fitted to the edges).
-// 4. Learn (`learn`, every grow step): how much of an outline must lie on edges and how bright paper is start at fixed values
-//    and move to what this photo's found cards show.
+//    that passes is added, best first, no overlaps. Then refit H (least squares over every card, each a 100 x 155
+//    rectangle on the plane, weighted by its outline score squared). It ends when none passes.
+// Pass: enough of the outline on edges, bright inside, no overlap, and the shape prior (within 8% of the found cards'
+// median size, 4 degrees at a corner).
+// 4. Learn (`learn`, every grow step): how bright a card is, and how much of its weakest counted side lies on edges, from
+//    this photo's found cards.
 // 5. Symbols (`merge`): `symbolCards` reads the cards from their symbols alone. The grown cards teach it card size and paper
 //    brightness; it adds the cards whose borders do not show and replaces grown ones that disagree with their symbols.
 // Every step with its branches: docs/ALGORITHM.md (keep it current).
-import { apply, area, convexHull, homography, minAreaRect, type Mat3, type Pt } from './geom.ts';
+import { apply, area, homography, type Mat3, type Pt } from './geom.ts';
 import { outlines } from './outline.ts';
 import { select } from './select.ts';
 import { INK, inkDepth, symbolCards } from './symbols.ts';
@@ -23,20 +22,18 @@ import type { Img } from './photo.ts';
 
 type Q = Pt[];
 type Card = { q: Q; score: number };
-type Hit = Card & { R: number; k: number };
 const CW = 100, CH = 155; // a card on the plane (short side first)
 const PLANE: Q = [[0, 0], [CW, 0], [CW, CH], [0, CH]];
-const WORK = 800, CANNY_Q = 0.9, SIGMA = 1, ACC = 0.55, ACC3 = 0.4, TOL = 0.08, SNAPS = [2, 4, 6, 9, 12], WIDE = 6, GAP_TOP = 6, SHIFT_SCALE = 0.5;
+const WORK = 800, CANNY_Q = 0.9, SIGMA = 1, ACC = 0.55, ACC3 = 0.4, TOL = 0.08, SNAPS = [2, 4, 6, 9, 12], SHIFT_SCALE = 0.5;
 
 // a step of the run, for illustration (the demo page draws them)
 export type Step =
   | { kind: 'work'; img: Img; k: number }
   | { kind: 'edges'; edges: Uint8Array }
-  | { kind: 'seeds'; cands: { q: Q; by: string; score: number }[] }
+  | { kind: 'seeds'; cands: Card[] }
   | { kind: 'seed'; q: Q | null }
   | { kind: 'shift'; flat: Img; cands: Q[]; flatCands: Q[] }
   | { kind: 'check'; added: Q[]; rejected: { q: Q; why: string }[] }
-  | { kind: 'gap'; guesses: Q[]; added: Q | null }
   | { kind: 'loose'; added: Q[] }
   | { kind: 'done'; quads: Q[] };
 
@@ -136,8 +133,8 @@ function fitH(src: Q, dst: Q, w?: number[]): Mat3 | null {
   return [...A.map((r, i) => r[8] / A[i][i]), 1];
 }
 const map = (H: Mat3, q: Q): Q => q.map(([x, y]) => apply(H, x, y));
-// a card on the plane centred at c, turned by ang radians
-const rect = ([cx, cy]: Pt, ang = 0): Q => { const c = Math.cos(ang), s = Math.sin(ang); return PLANE.map(([x, y]) => { const u = x - CW / 2, v = y - CH / 2; return [cx + u * c - v * s, cy + u * s + v * c] as Pt; }); };
+// a card on the plane centred at (cx, cy)
+const rect = ([cx, cy]: Pt): Q => PLANE.map(([x, y]): Pt => [cx + x - CW / 2, cy + y - CH / 2]);
 // the whole photo warped onto the plane, `max` px on its long side; `back` maps flat px to photo px
 function planeWarp(img: Img, H: Mat3, max: number): (Img & { back: Mat3 }) | null {
   const box: Q = [[0, 0], [img.width, 0], [img.width, img.height], [0, img.height]], P = map(H, box);
@@ -163,26 +160,24 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   trace?.({ kind: 'work', img, k });
   const edges = canny(grey, W, Hh);
   trace?.({ kind: 'edges', edges });
-  // the edge masks: `near` (edges +-1 px) and `wide` (edges +-WIDE px, both axes)
-  const near = new Uint8Array(W * Hh), wide = new Uint8Array(W * Hh), row = new Uint8Array(W * Hh);
+  // `near`: edges +-1 px
+  const near = new Uint8Array(W * Hh);
   edges.forEach((on, i) => { if (on) for (const d of [0, -1, 1, -W, W]) if (i + d >= 0 && i + d < W * Hh) near[i + d] = 1; });
-  for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) if (edges[y * W + x]) for (let d = Math.max(0, x - WIDE); d <= Math.min(W - 1, x + WIDE); d++) row[y * W + d] = 1;
-  for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) if (row[y * W + x]) for (let d = Math.max(0, y - WIDE); d <= Math.min(Hh - 1, y + WIDE); d++) wide[d * W + x] = 1;
 
-  // share of each side (its middle 80%) on the edge mask m
-  const coverage = (q: Q, m = near) => {
-    let sum = 0, min = 1; const ss: number[] = [];
+  // share of each side (its middle 80%) on `near`
+  const coverage = (q: Q) => {
+    let sum = 0; const ss: number[] = [];
     for (let k = 0; k < 4; k++) {
       const [x0, y0] = q[k], [x1, y1] = q[(k + 1) % 4], L = Math.max(4, Math.round(side(q, k)));
       let on = 0, n = 0;
       const sa = Math.round(0.1 * L), sb = 0.9 * L, X = (s: number) => Math.round(x0 + ((x1 - x0) * s) / L), Y = (s: number) => Math.round(y0 + ((y1 - y0) * s) / L);
-      if (Math.min(X(sa), X(sb)) >= 0 && Math.min(Y(sa), Y(sb)) >= 0 && Math.max(X(sa), X(sb)) < W && Math.max(Y(sa), Y(sb)) < Hh) { for (let s = sa; s <= sb; s++) { n++; on += m[Y(s) * W + X(s)]; } } // monotone in s: all inside
-      else for (let s = sa; s <= sb; s++) { const x = X(s), y = Y(s); n++; if (x >= 0 && y >= 0 && x < W && y < Hh && m[y * W + x]) on++; }
-      const c = n ? on / n : 0; sum += c; min = Math.min(min, c); ss.push(c);
+      if (Math.min(X(sa), X(sb)) >= 0 && Math.min(Y(sa), Y(sb)) >= 0 && Math.max(X(sa), X(sb)) < W && Math.max(Y(sa), Y(sb)) < Hh) { for (let s = sa; s <= sb; s++) { n++; on += near[Y(s) * W + X(s)]; } } // monotone in s: all inside
+      else for (let s = sa; s <= sb; s++) { const x = X(s), y = Y(s); n++; if (x >= 0 && y >= 0 && x < W && y < Hh && near[y * W + x]) on++; }
+      const c = n ? on / n : 0; sum += c; ss.push(c);
     }
-    return { mean: sum / 4, min, s: ss };
+    return { mean: sum / 4, s: ss };
   };
-  // each side: the line (offset within R px, turn within 3 degrees) with the most edge pixels; corners = crossings; twice.
+  // each side: the line (offset within R px, turn within 3 degrees) with the most edge pixels; corners = crossings.
   // Edge pixels on every line of each side within R: n[da + 3][o + R], turns -3..3 degrees, offsets -R..R
   const sideCounts = (q: Q, R: number) => [0, 1, 2, 3].map((k) => {
     const p = q[k], r = q[(k + 1) % 4], L = side(q, k), m: Pt = [(p[0] + r[0]) / 2, (p[1] + r[1]) / 2], a0 = Math.atan2(r[1] - p[1], r[0] - p[0]);
@@ -219,20 +214,8 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
     }
     return nq;
   };
-  // q snapped at each radius in Rs. Lines are counted once per start quad, at the largest radius starting from it (the
-  // first step for all; the second for radii whose first step gave the same quad): the same lines as one radius at a time
-  const snapAll = (q: Q, Rs: number[]): Q[] => {
-    const first = sideCounts(q, Math.max(...Rs)), q1s = Rs.map((R) => snapStep(first, R));
-    const key = (x: Q | null) => (x ? x.map((p) => p.join()).join(';') : ''), top = new Map<string, number>(), counts = new Map<string, ReturnType<typeof sideCounts>>();
-    Rs.forEach((R, i) => { const k = key(q1s[i]); top.set(k, Math.max(top.get(k) ?? 0, R)); });
-    return Rs.map((R, i) => {
-      const q1 = q1s[i];
-      if (!q1) return q;
-      const k = key(q1);
-      if (!counts.has(k)) counts.set(k, sideCounts(q1, top.get(k)!));
-      return snapStep(counts.get(k)!, R) ?? q1;
-    });
-  };
+  // q snapped at each radius in Rs (lines counted once, at the largest)
+  const snapAll = (q: Q, Rs: number[]): Q[] => { const n = sideCounts(q, Math.max(...Rs)); return Rs.map((R) => snapStep(n, R) ?? q); };
   const snap = (q: Q, R: number): Q => snapAll(q, [R])[0];
   // a point at (a, b) of the quad (0..1 along side 0, 0..1 along side 3; outside 0..1 is beyond the border); -1 off the photo
   const at = (q: Q, a: number, b: number) => { const x = Math.round(q[0][0] + (q[1][0] - q[0][0]) * a + (q[3][0] - q[0][0]) * b), y = Math.round(q[0][1] + (q[1][1] - q[0][1]) * a + (q[3][1] - q[0][1]) * b); return x >= 0 && y >= 0 && x < W && y < Hh ? grey[y * W + x] : -1; };
@@ -259,37 +242,11 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   // photo aspect of a seed candidate: a steep shot squashes a card up to ~2.5:1
   const seedLike = (q: Q) => { const a = (side(q, 1) + side(q, 3)) / (side(q, 0) + side(q, 2)); return a > 1.2 && a < 2.8; };
 
-  // ---------- 2. seed finders
-  const NX = [1, -1, 0, 0], NY = [0, 0, 1, -1]; // right, left, down, up
-  const regions = (mask: Uint8Array, minA: number, maxA: number): Pt[][] => {
-    const lab = new Uint8Array(W * Hh), out: Pt[][] = [];
-    for (let s0 = 0; s0 < W * Hh; s0++) {
-      if (!mask[s0] || lab[s0]) continue;
-      const st = [s0], px: Pt[] = []; lab[s0] = 1;
-      while (st.length) { const p = st.pop()!, x = p % W, y = (p - x) / W; px.push([x, y]); for (let k = 0; k < 4; k++) { const X = x + NX[k], Y = y + NY[k], q = Y * W + X; if (X >= 0 && Y >= 0 && X < W && Y < Hh && mask[q] && !lab[q]) { lab[q] = 1; st.push(q); } } }
-      if (px.length >= minA && px.length <= maxA) out.push(px);
-    }
-    return out;
-  };
-  const SEEDS: [string, () => Q[]][] = [
-    // the region detector (outline.ts); also the finder on the flat photo. First, so it wins ties
-    ['outlines', () => outlines(img).map((q) => order([...q]))],
-    // bright, grey regions (card white) of card size; each one's smallest rectangle
-    ['white blobs', () => {
-      const d = img.data, N = W * Hh, L = new Float32Array(N), m = new Uint8Array(N);
-      for (let i = 0; i < N; i++) L[i] = (d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]) / 3;
-      const top = select(L, Math.floor(N * 0.95));
-      for (let i = 0; i < N; i++) { const mx = Math.max(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]), mn = Math.min(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); m[i] = L[i] > 0.8 * top && (mx - mn) / (mx || 1) < 0.25 ? 1 : 0; }
-      return regions(m, 0.004 * W * Hh, 0.2 * W * Hh).map((px) => order(minAreaRect(convexHull(px)).corners));
-    }],
-  ];
-  // each candidate snapped at every distance in SNAPS: its best result that is card-shaped, bright and framed
-  const seedCands: { q: Q; by: string; score: number }[] = [];
-  for (const [by, find] of SEEDS) {
-    for (const q0 of find().filter(seedLike)) {
-      const best = snapAll(q0, SNAPS).map(order).filter((q) => seedLike(q) && bright(q) && framed(q)).map((q) => ({ q, score: coverage(q).mean })).sort((a, b) => b.score - a.score)[0];
-      if (best) seedCands.push({ ...best, by });
-    }
+  // ---------- 2. seed: each candidate snapped at every distance in SNAPS, its best result that is card-shaped, bright and framed
+  const seedCands: Card[] = [];
+  for (const q0 of outlines(img).map((q) => order([...q])).filter(seedLike)) {
+    const best = snapAll(q0, SNAPS).map(order).filter((q) => seedLike(q) && bright(q) && framed(q)).map((q) => ({ q, score: coverage(q).mean })).sort((a, b) => b.score - a.score)[0];
+    if (best) seedCands.push(best);
   }
   trace?.({ kind: 'seeds', cands: seedCands });
   const seed = [...seedCands].sort((a, b) => b.score - a.score)[0];
@@ -310,7 +267,7 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
       sc = sy.size(mid(d.map((x) => x[0])), mid(d.map((x) => x[1])));
     }
     // and what paper looks like: brightness of the ring inside the border; and a ring 15% in crosses few symbols
-    const rs = (twin.length ? twin.map((c) => c.q) : sc).map(ring), rm = mid(rs), mad = mid(rs.map((x) => Math.abs(x - rm)));
+    const rs = (twin.length ? twin.map((c) => c.q) : sc).map(ring), rm = mid(rs);
     const inkOn = (q: Q) => {
       let n = 0, on = 0; const c = ctr(q);
       for (let k = 0; k < 4; k++) for (let u = 0.02; u < 1; u += 0.04) {
@@ -319,9 +276,9 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
       }
       return n ? on / n : 1;
     };
-    const paper = (q: Q) => ring(q) > rm - Math.max(0.15, 5 * mad) && inkOn(q) < 0.12;
-    // a grown card goes only when a symbol card on paper lies there and none agrees with it (with 4+ rows of symbols to trust)
-    const out = grown.filter((c) => { const near = sc.filter((q) => touch(q, c.q)); return sy.rows < 4 || !near.some(paper) || near.some((q) => same(q, c.q) > 0.75); });
+    const paper = (q: Q) => ring(q) > rm - 0.15 && inkOn(q) < 0.12;
+    // a grown card goes only when a symbol card on paper lies there and none agrees with it
+    const out = grown.filter((c) => { const near = sc.filter((q) => touch(q, c.q)); return !near.some(paper) || near.some((q) => same(q, c.q) > 0.75); });
     for (const q0 of sc) {
       if (!paper(q0) || out.some((c) => touch(q0, c.q))) continue;
       // onto the border where it shows
@@ -330,139 +287,79 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
     }
     return out;
   }
-  const H0 = fitH(seed.q, PLANE), Hi0 = fitH(PLANE, seed.q);
-  if (!H0 || !Hi0) { trace?.({ kind: 'done', quads: [] }); return []; } // a seed with coincident corners has no plane
+  const H0 = fitH(seed.q, PLANE);
+  if (!H0) { trace?.({ kind: 'done', quads: [] }); return []; } // a seed with coincident corners has no plane
   const cards: Card[] = [{ q: seed.q, score: seed.score }];
-  let H: Mat3 = H0, Hinv: Mat3 = Hi0;
+  let H: Mat3 = H0;
 
   // ---------- 3. grow
   const clash = (q: Q, ks: Card[]) => ks.some((c) => inside(c.q, ctr(q)) || inside(q, ctr(c.q)));
-  // share of q inside c, on a 6x6 grid of points across q: a guess half over two cards has neither centre inside either
+  // share of q inside c, on a 6x6 grid of points across q
   const cover = (q: Q, c: Q) => { let n = 0; for (let i = 0.5; i < 6; i++) for (let j = 0.5; j < 6; j++) { const u = i / 6, v = j / 6, x = (1 - v) * ((1 - u) * q[0][0] + u * q[1][0]) + v * ((1 - u) * q[3][0] + u * q[2][0]), y = (1 - v) * ((1 - u) * q[0][1] + u * q[1][1]) + v * ((1 - u) * q[3][1] + u * q[2][1]); if (inside(c, [x, y])) n++; } return n / 36; };
-  const overlaps = (q: Q, ks = cards) => clash(q, ks) || ks.reduce((n, c) => n + cover(q, c.q), 0) > 0.2 || ks.some((c) => cover(c.q, q) > 0.2); // q's share summed: a guess between two cards
+  const overlaps = (q: Q, ks = cards) => ks.reduce((n, c) => n + cover(q, c.q), 0) > 0.2; // summed: an outline half over two cards
   let ref = { a: CW, b: CH };
-  // ---------- what this photo's cards teach (learn): each value starts at a fixed prior and moves to what the found cards show,
-  // the prior counting as PRIOR cards
-  const PRIOR = 2, blend = (prior: number, seen: number, n: number) => (PRIOR * prior + n * seen) / (PRIOR + n);
-  const M = { ring: -1, acc: ACC, acc3: ACC3 };
+  // ---------- what this photo's cards teach (learn): how bright a card is, and the edge share of its weakest counted side, which
+  // starts at ACC3, a prior that counts as 2 cards
+  const M = { ring: -1, acc3: ACC3 };
   const learn = () => {
     const cut = mid(cards.map((c) => c.score)) * 0.9, sure = cards.filter((c) => c.score >= cut), n = sure.length;
-    const r = cards.map((c) => ring(c.q)), rm = mid(r), mad = mid(r.map((x) => Math.abs(x - rm)));
-    M.ring = blend((medLum + rm) / 2, rm - Math.max(0.1, 5 * mad), n);
-    // edge share: about halfway between what a card shows and what a chance outline shows (the share of the photo within a pixel of an edge)
-    const c0 = near.reduce((a, x) => a + x, 0) / near.length, cv = sure.map((c) => coverage(c.q).s.sort((x, y) => y - x));
-    M.acc = Math.min(0.75, Math.max(0.45, blend(ACC, c0 + 0.55 * (mid(cv.map((x) => (x[0] + x[1] + x[2]) / 3)) - c0), n)));
-    M.acc3 = Math.min(0.6, Math.max(0.3, blend(ACC3, c0 + 0.45 * (mid(cv.map((x) => x[2])) - c0), n)));
+    M.ring = mid(cards.map((c) => ring(c.q))) - 0.1;
+    // about halfway between what a card shows and what a chance outline shows (the share of the photo within a pixel of an edge)
+    const c0 = near.reduce((a, x) => a + x, 0) / near.length, third = mid(sure.map((c) => coverage(c.q).s.sort((x, y) => y - x)[2]));
+    M.acc3 = Math.min(0.6, Math.max(0.3, (2 * ACC3 + n * (c0 + 0.45 * (third - c0))) / (2 + n)));
   };
-  // shape difference from ref (the found cards' median short and long side on the plane): the largest of side errors,
-  // opposite-side mismatch and corner error (4 degrees = 0.08)
+  // shape difference from ref (the found cards' median short and long side on the plane): the largest of the side errors
+  // and the corner error (4 degrees = 0.08)
   const shapeDev = (q: Q) => {
     const p = map(H, q), s = [0, 1, 2, 3].map((k) => side(p, k));
-    let a = (s[0] + s[2]) / 2, b = (s[1] + s[3]) / 2, sk = [Math.abs(s[0] - s[2]), Math.abs(s[1] - s[3])];
-    if (a > b) { [a, b] = [b, a]; sk = [sk[1], sk[0]]; }
+    const u0 = (s[0] + s[2]) / 2, v0 = (s[1] + s[3]) / 2, a = Math.min(u0, v0), b = Math.max(u0, v0);
     let ang = 0;
     for (let k = 0; k < 4; k++) { const o = p[k], u = p[(k + 3) % 4], v = p[(k + 1) % 4], x = [u[0] - o[0], u[1] - o[1]], y = [v[0] - o[0], v[1] - o[1]]; ang = Math.max(ang, Math.abs((Math.acos((x[0] * y[0] + x[1] * y[1]) / (Math.hypot(x[0], x[1]) * Math.hypot(y[0], y[1]))) * 180) / Math.PI - 90)); }
-    return Math.max(Math.abs(a / ref.a - 1), Math.abs(b / ref.b - 1), sk[0] / ref.a, sk[1] / ref.b, ang / 50);
+    return Math.max(Math.abs(a / ref.a - 1), Math.abs(b / ref.b - 1), ang / 50);
   };
-  // a ref-sized rectangle on the plane at the outline's centre and turn, moved and turned (pattern search) to the most
-  // outline on edges: first on `wide` (a slope to climb from a few px off), then on `near`
-  const rigid = (q: Q): Q => {
-    const p = map(H, q), c = ctr(p), k = side(p, 0) < side(p, 1) ? 0 : 1, rr = (x: number, y: number, t: number) => { const cs = Math.cos(t), sn = Math.sin(t); return order(map(Hinv, [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => { const U = (u * ref.a) / 2, V = (v * ref.b) / 2; return [x + U * cs - V * sn, y + U * sn + V * cs] as Pt; }))); };
-    let x = c[0], y = c[1], t = Math.atan2(p[k + 1][1] - p[k][1], p[k + 1][0] - p[k][0]);
-    for (const m of [wide, near]) {
-      let best = coverage(rr(x, y, t), m).mean, st = 4, an = (1.5 * Math.PI) / 180;
-      while (st >= 0.5) {
-        let moved = false;
-        for (const [dx, dy, da] of [[st, 0, 0], [-st, 0, 0], [0, st, 0], [0, -st, 0], [0, 0, an], [0, 0, -an]]) { const v = coverage(rr(x + dx, y + dy, t + da), m).mean; if (v > best) { best = v; x += dx; y += dy; t += da; moved = true; } }
-        if (!moved) { st /= 2; an /= 2; }
-      }
-    }
-    return rr(x, y, t);
-  };
-  // snapped at R; off the shape prior: the rigid rectangle, then a 3 px snap, kept if still card-shaped
-  // memo: radii often snap to the same quad; cleared when H or ref changes (each grow step)
-  const fitMemo = new Map<string, Q>();
+  // a snapped outline off the shape prior: snapped 3 px once more, kept if that is card-shaped
   const fitQ = (snapped: Q) => {
-    const key = snapped.join(), m = fitMemo.get(key);
-    if (m) return m;
     const q = order(snapped);
-    if (shapeDev(q) <= TOL) { fitMemo.set(key, q); return q; }
-    const r = rigid(q), s2 = order(snap(r, 3)), out = shapeDev(s2) <= TOL ? s2 : r;
-    fitMemo.set(key, out);
-    return out;
+    if (shapeDev(q) <= TOL) return q;
+    const s = order(snap(q, 3));
+    return shapeDev(s) <= TOL ? s : q;
   };
-  // enough outline on edges: the best 3 sides average M.acc and none of them is under M.acc3 (the 4th can be the unseen edge to
+  // enough outline on edges: the best 3 sides average ACC and none of them is under M.acc3 (the 4th can be the unseen edge to
   // a touching card; the shape prior holds it)
-  const onEdges = (s: number[]) => { const s3 = [...s].sort((x, y) => y - x); return (s3[0] + s3[1] + s3[2]) / 3 >= M.acc && s3[2] >= M.acc3; };
-  // grown cards: as bright as the found cards, less their own spread (a table that fills most of the
+  const onEdges = (s: number[]) => { const s3 = [...s].sort((x, y) => y - x); return (s3[0] + s3[1] + s3[2]) / 3 >= ACC && s3[2] >= M.acc3; };
+  // grown cards: about as bright as the found cards (a table that fills most of the
   // photo sits at the photo median, so speckled granite passes `bright` alone)
   const brightAsCards = (q: Q) => ring(q) > M.ring;
   // photo area and side ratio against the nearest found card's: early on the plane comes from the seed alone, so a half-card shape far off
   // (a card split in two, a strip of packaging, a deck's edge) can still map to card size on it
-  const areaOk = (q: Q, lo = 0.65) => { const c = ctr(q); let n = cards[0]; for (const k of cards) if (Math.hypot(ctr(k.q)[0] - c[0], ctr(k.q)[1] - c[1]) < Math.hypot(ctr(n.q)[0] - c[0], ctr(n.q)[1] - c[1])) n = k; const r = Math.abs(area(q)) / Math.abs(area(n.q)), asp = (x: Q) => { const u = (side(x, 0) + side(x, 2)) / 2, v = (side(x, 1) + side(x, 3)) / 2; return Math.min(u, v) / Math.max(u, v); }; const as = cards.map((k) => asp(k.q)).sort((x, y) => x - y), md = as[as.length >> 1]; return r > lo && r < 1.6 && (Math.abs(asp(q) / asp(n.q) - 1) < 0.25 || Math.abs(asp(q) / md - 1) < 0.15); }; // the nearest card can itself be a skewed fit: the median aspect is the second witness
-  const why = (q: Q, cv: { s: number[] }, tol = TOL) => (shapeDev(q) > tol ? 'size' : !areaOk(q) ? 'area' : !brightAsCards(q) ? 'dark' : !onEdges(cv.s) ? 'edges' : overlaps(q) ? 'overlap' : '');
+  const areaOk = (q: Q) => {
+    const c = ctr(q), far = (k: Card) => Math.hypot(ctr(k.q)[0] - c[0], ctr(k.q)[1] - c[1]), n = cards.reduce((m, k) => (far(k) < far(m) ? k : m)).q;
+    const asp = (x: Q) => { const u = (side(x, 0) + side(x, 2)) / 2, v = (side(x, 1) + side(x, 3)) / 2; return Math.min(u, v) / Math.max(u, v); };
+    const r = Math.abs(area(q)) / Math.abs(area(n));
+    return r > 0.65 && r < 1.6 && Math.abs(asp(q) / asp(n) - 1) < 0.25;
+  };
+  const why = (q: Q, cv: { s: number[] }) => (shapeDev(q) > TOL ? 'size' : !areaOk(q) ? 'area' : !brightAsCards(q) ? 'dark' : !onEdges(cv.s) ? 'edges' : overlaps(q) ? 'overlap' : '');
   // the flat photo's candidates that pass, best first
   const passing = (cands: Q[]) => {
-    const ok: Hit[] = [], rejected: { q: Q; why: string }[] = [];
+    const ok: Card[] = [], rejected: { q: Q; why: string }[] = [];
     for (const q0 of cands) {
       if (clash(q0, cards)) continue; // already a card
-      let top: Hit | null = null, last = 'none';
-      const sn = snapAll(q0, SNAPS);
-      for (const [i, R] of SNAPS.entries()) {
-        const q = fitQ(sn[i]), cv = coverage(q), w = why(q, cv);
+      let top: Card | null = null, last = 'none';
+      for (const s of snapAll(q0, SNAPS)) {
+        const q = fitQ(s), cv = coverage(q), w = why(q, cv);
         if (w) { last = w; continue; }
-        if (!top || cv.mean > top.k) top = { q, score: cv.mean, R, k: cv.mean };
+        if (!top || cv.mean > top.score) top = { q, score: cv.mean };
       }
       if (top) ok.push(top); else rejected.push({ q: q0, why: last });
     }
-    return { ok: ok.sort((a, b) => b.k - a.k), rejected };
-  };
-  // guesses for the next card's centre on the plane: one step past each pair of found cards one step apart (0.9-1.8
-  // cards); while only one card is found, its 8 neighbours at 1.12 cards. Not outside the photo, on a card, or repeated
-  const guesses = () => {
-    const cs = cards.map((c) => ctr(map(H, c.q))), out: Pt[] = [], keep: Pt[] = [];
-    for (let i = 0; i < cs.length; i++) for (let j = 0; j < cs.length; j++) {
-      if (i === j) continue;
-      const v = [cs[j][0] - cs[i][0], cs[j][1] - cs[i][1]], d = Math.hypot(v[0] / CW, v[1] / CH);
-      if (d >= 0.9 && d <= 1.8) out.push([cs[j][0] + v[0], cs[j][1] + v[1]]);
-    }
-    if (cs.length === 1) for (const [i, j] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) out.push([cs[0][0] + i * 1.12 * CW, cs[0][1] + j * 1.12 * CH]);
-    for (const g of out) {
-      const [x, y] = apply(Hinv, g[0], g[1]);
-      if (!(x > 0 && y > 0 && x < W && y < Hh)) continue;
-      if (cs.some((c) => Math.abs(c[0] - g[0]) < 0.6 * CW && Math.abs(c[1] - g[1]) < 0.6 * CH)) continue;
-      if (keep.some((h) => Math.hypot(h[0] - g[0], h[1] - g[1]) < 0.3 * CW)) continue;
-      keep.push(g);
-    }
-    return keep;
-  };
-  // each guess: 75 poses (+-20 / +-30 plane units, turn -10 / 0 / 10 degrees) ranked on `wide`, the best GAP_TOP snapped
-  const fillGap = (gs: Pt[]): Hit | null => {
-    let best: Hit | null = null;
-    for (const g of gs) {
-      const poses: { q: Q; s: number }[] = [];
-      for (let dx = -20; dx <= 20; dx += 10) for (let dy = -30; dy <= 30; dy += 15) for (const a of [-10, 0, 10]) {
-        const q = order(map(Hinv, rect([g[0] + dx, g[1] + dy], (a * Math.PI) / 180)));
-        if (!q.some(([x, y]) => x < -5 || y < -5 || x > W + 5 || y > Hh + 5)) poses.push({ q, s: coverage(q, wide).mean });
-      }
-      for (const { q: q0 } of poses.sort((p, r) => r.s - p.s).slice(0, GAP_TOP)) {
-        const sn = snapAll(q0, SNAPS);
-        for (const [j, R] of SNAPS.entries()) {
-          const q = fitQ(sn[j]), cv = coverage(q);
-          if (why(q, cv) || !areaOk(q, 0.75) || (best && cv.mean <= best.k)) continue;
-          best = { q, score: cv.mean, R, k: cv.mean };
-        }
-      }
-    }
-    return best;
+    return { ok: ok.sort((a, b) => b.score - a.score), rejected };
   };
   // every card a CW x CH rectangle on the plane at its current centre (the seed's corners fix the frame), its corners
   // weighted by its outline score squared, so a doubtful outline pulls the perspective less
   const refit = () => {
     const src: Pt[] = [], dst: Pt[] = [], w: number[] = [];
     cards.forEach((c, i) => { const t = i === 0 ? PLANE : rect(ctr(map(H, c.q))); c.q.forEach((p, k) => { src.push(p); dst.push(t[k]); w.push(c.score ** 2); }); });
-    const F = fitH(src, dst, w), B = fitH(dst, src, w);
-    if (F && B) { H = F; Hinv = B; }
+    H = fitH(src, dst, w) ?? H;
   };
   // a found card's median area on the flat photo (px)
   const cardPx2 = (f: { back: Mat3 }) => { const u = [[0, 0], [100, 0], [100, 100], [0, 100]] as Q, B = fitH(map(f.back, u), u); return B ? mid(cards.map((c) => Math.abs(area(map(B, c.q))))) : 0; };
@@ -471,7 +368,6 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
     const d = cards.map((c) => { const p = map(H, c.q), a = (side(p, 0) + side(p, 2)) / 2, b = (side(p, 1) + side(p, 3)) / 2; return [Math.min(a, b), Math.max(a, b)]; });
     ref = { a: med(d.map((x) => x[0])), b: med(d.map((x) => x[1])) };
     learn();
-    fitMemo.clear();
     // the flat photo: a card about SHIFT_SCALE times as wide as in the photo (400-1600 px); a degenerate perspective gives none
     const P = map(H, [[0, 0], [W, 0], [W, Hh], [0, Hh]]);
     const ext = Math.max(Math.max(...P.map((p) => p[0])) - Math.min(...P.map((p) => p[0])), Math.max(...P.map((p) => p[1])) - Math.min(...P.map((p) => p[1])));
@@ -482,34 +378,18 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
     const flatCands = outlines(flat, undefined, { cardArea: cardPx2(flat) }).map((q) => [...q]), cands = flatCands.map((q) => order(map(flat!.back, q)));
     trace?.({ kind: 'shift', flat, cands, flatCands });
     const { ok, rejected } = passing(cands);
-    const add: Hit[] = [];
+    const add: Card[] = [];
     for (const c of ok) if (!overlaps(c.q, add)) add.push(c); // one batch: two outlines half over the same card
     trace?.({ kind: 'check', added: add.map((c) => c.q), rejected });
-    if (!add.length) {
-      const gs = guesses();
-      const c = fillGap(gs);
-      // the region detector's outline at the guess's centre (what a tap finds), when it passes and lies more on edges: a
-      // guess snapped from a pose can keep a fraction of a card of table
-      const [t] = c ? outlines(img, { p: ctr(c.q), known: cards.map((o) => o.q) }) : [], tq = t && order(t as Q), tv = tq && coverage(tq);
-      if (c && tq && tv && !why(tq, tv, 0.15) && tv.mean > c.k) Object.assign(c, { q: tq, score: tv.mean, k: tv.mean });
-      trace?.({ kind: 'gap', guesses: gs.map((g) => order(map(Hinv, rect(g)))), added: c?.q ?? null });
-      if (!c) break;
-      add.push(c);
-    }
-    for (const c of add) cards.push({ q: c.q, score: c.score });
+    if (!add.length) break;
+    cards.push(...add);
     refit();
   }
-  // cards off the grid (turned on their own, scattered): the region detector's seed candidates that lie on edges. One
-  // overlapping cards is kept only if it is about the seed's size and each card it overlaps is under 0.7 of it (part of a
-  // card, grown with a perspective that holds near the seed only); those are dropped
-  const loose: Q[] = [], qa = (q: Q) => Math.abs(area(q)), A0 = qa(seed.q);
+  // cards off the grid (turned on their own, scattered): the seed candidates that lie on edges, over no found card
+  const loose: Q[] = [];
   for (const c of seedCands) {
-    if (c.by !== 'outlines' || !onEdges(coverage(c.q).s)) continue;
-    const a = qa(c.q), hit = cards.filter((k) => clash(c.q, [k]));
-    if (!hit.length && !areaOk(c.q)) continue; // a strip of packaging, half a card
-    if (hit.length && (a < 0.7 * A0 || a > 1.4 * A0 || hit.some((k) => qa(k.q) >= 0.7 * a))) continue;
-    for (const k of hit) cards.splice(cards.indexOf(k), 1);
-    cards.push({ q: c.q, score: c.score }); loose.push(c.q);
+    if (!onEdges(coverage(c.q).s) || clash(c.q, cards) || !areaOk(c.q)) continue; // areaOk: a strip of packaging, half a card
+    cards.push(c); loose.push(c.q);
   }
   trace?.({ kind: 'loose', added: loose });
   const quads = merge(cards).map((c) => c.q.map(([x, y]): Pt => [x / k, y / k]));

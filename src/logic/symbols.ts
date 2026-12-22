@@ -95,7 +95,7 @@ export function symbolCards(img: Img, depth = inkDepth(img)): SymbolRead {
     const t0 = r.map((x) => x.t); let bt = 9e9; for (const t of t0) { let s = 0; for (const u of t0) s += rob(Math.sin(2 * (u - t)) / 2, 0.08); bt = Math.min(bt, s); }
     let s = 0; for (let i = 0; i < r.length; i++) s += rob(l[i] - ml, 0.08) + rob(w[i] - mw, 0.12) + rob(l[i] - w[i] - Math.log(2.05), 0.15);
     let pc = 0; for (const [i, j] of pairs) pc += rob(Math.cos(Math.atan2(r[j].c[1] - r[i].c[1], r[j].c[0] - r[i].c[0]) - r[i].t), 0.08);
-    return (s + bt + pc) / r.length + 0.02 * v[2] ** 2;
+    return (s + bt + pc) / r.length;
   };
   // search: Nelder-Mead from a few tilts
   let best = { v: [0, 0, 0, 0], c: cost([0, 0, 0, 0]) };
@@ -110,7 +110,7 @@ export function symbolCards(img: Img, depth = inkDepth(img)): SymbolRead {
   }
   const V = view(best.v), r0 = syms.map((s) => seen(V, s)), k = SL / mid(r0.map((x) => x.l)), H: Mat3 = [V[0] * k, V[1] * k, V[2] * k, V[3] * k, V[4] * k, V[5] * k, V[6], V[7], V[8]] as Mat3;
   // symbols that fit, joined into rows: side by side, 0.9 to 1.6 widths apart across the long axis
-  const S = syms.map((s) => seen(H, s)), wm = mid(S.map((x) => x.w)), ok = S.filter((x) => Math.abs(Math.log(x.l / SL)) < 0.3 && Math.abs(Math.log(x.w / wm)) < 0.4);
+  const S = syms.map((s) => seen(H, s)), wm = mid(S.map((x) => x.w)), ok = S.filter((x) => Math.abs(Math.log(x.w / wm)) < 0.4);
   const used = new Set<number>(), rows: { c: Pt; t: number }[] = [];
   const beside = (a: typeof ok[0], b: typeof ok[0]) => { const dx = b.c[0] - a.c[0], dy = b.c[1] - a.c[1], cs = Math.cos(a.t), sn = Math.sin(a.t), al = Math.abs(dx * cs + dy * sn), ac = Math.abs(-dx * sn + dy * cs); return al < 0.25 * SL && ac > 1.0 * wm && ac < 1.65 * wm && Math.abs(Math.sin(a.t - b.t)) < 0.3; };
   ok.forEach((_, i) => {

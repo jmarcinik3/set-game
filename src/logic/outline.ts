@@ -2,24 +2,20 @@
 //
 // Masks (which pixels are card): min(R,G,B) above the local mean of a large window + 10, so it survives a light
 // gradient across the table; used as is and cut along strong edges (Sobel): a lit gap between two touching cards
-// still has an edge on each side. Both also shrunk by 2 and 4 px, which parts cards that touch at a few pixels.
-// One more mask: the regions closed by edges, bright or not (cards on a white table).
+// still has an edge on each side. Both also shrunk by 2 px, which parts cards that touch at a few pixels.
 // Quads: min-area rectangle of each blob with corners snapped to the hull, refined by fitting a line to each side.
-// Score per candidate: mostly white, edge support along its outline, typical size.
+// Score per candidate: mostly white, typical size.
 // Consensus: best score first, skipping candidates that overlap one already taken.
 import { area, convexHull, minAreaRect, type Pt } from './geom.ts';
 import type { Img } from './photo.ts';
 import { select } from './select.ts';
 const WORK = 1600; // longest side the masks are made at, px
-const ERODE = [2, 4], EDGE_D = 2; // px
+const ERODE = 2; // px
 
 interface Cand {
   quad: Pt[];
   score: number;
   aspect: number;
-  white: number;
-  edge: number;
-  size: number;
 }
 
 const inPoly = (poly: readonly Pt[], x: number, y: number) => {
@@ -157,53 +153,19 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
   if (k - below >= 0 && k - below < near.length) p90 = select(near, k - below);
   else { const all = new Float32Array(N); for (let i = 0; i < N; i++) all[i] = mag(i); p90 = select(all, k); } // cannot happen; kept exact anyway
   const et = Math.max(30, p90);
-  const edges = new Uint8Array(N), cut = new Uint8Array(N);
+  const cut = new Uint8Array(N);
   for (let i = 0; i < N; i++) {
     const e = est[i];
-    edges[i] = e * (1 - EPS) > et ? 1 : e * (1 + EPS) <= et ? 0 : +(mag(i) > et);
-    cut[i] = local[i] & (1 - edges[i]);
+    cut[i] = e * (1 - EPS) > et ? 0 : e * (1 + EPS) <= et ? local[i] : local[i] & +(mag(i) <= et);
   }
-  // one step: a pixel stays if it and its 4 neighbours are set (the border row and column go); radius r = r steps,
-  // continued from the largest radius already eroded for that mask
+  // one step: a pixel stays if it and its 4 neighbours are set (the border row and column go)
   const erode1 = (a: Uint8Array) => {
     const b = new Uint8Array(N);
     for (let y = 1; y < h - 1; y++) for (let x = 1, i = y * w + 1; x < w - 1; x++, i++) b[i] = a[i] && a[i - 1] && a[i + 1] && a[i - w] && a[i + w] ? 1 : 0;
     return b;
   };
-  const eroded = new Map<Uint8Array, Uint8Array[]>();
-  const erodeM = (m: Uint8Array, r: number) => {
-    const steps = eroded.get(m) ?? [m];
-    eroded.set(m, steps);
-    while (steps.length <= r) steps.push(erode1(steps[steps.length - 1]));
-    return steps[r];
-  };
-  const masks: Uint8Array[] = [local, cut]; // uncut and cut along edges
-  const grow: number[] = [0, 0];
-  for (const r of ERODE) { masks.push(erodeM(local, r), erodeM(cut, r)); grow.push(r, r); }
-  {
-    // edge regions: every pixel not within d of an edge, bright or not (cards on a white table have no brightness
-    // step, only their outline edge); a card is a region closed by its outline
-    const d = EDGE_D, near = new Uint8Array(N);
-    // dilate by the (2d+1) square: along rows, then along columns
-    const rowN = new Uint8Array(N);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (edges[y * w + x]) for (let X = Math.max(0, x - d); X <= Math.min(w - 1, x + d); X++) rowN[y * w + X] = 1;
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (rowN[y * w + x]) for (let Y = Math.max(0, y - d); Y <= Math.min(h - 1, y + d); Y++) near[Y * w + x] = 1;
-    const er = new Uint8Array(N); for (let i = 0; i < N; i++) er[i] = near[i] ? 0 : 1;
-    // fill holes (symbols inside a card): non-region pieces that do not reach the photo border
-    const seen = new Uint8Array(N);
-    for (let s = 0; s < N; s++) {
-      if (er[s] || seen[s]) continue;
-      const st = [s], px: number[] = []; seen[s] = 1; let border = false;
-      while (st.length) {
-        const q = st.pop()!; px.push(q); const x = q % w, y = (q - x) / w;
-        if (!x || !y || x === w - 1 || y === h - 1) border = true;
-        const go = (n: number) => { if (n >= 0 && !er[n] && !seen[n]) { seen[n] = 1; st.push(n); } };
-        go(x < w - 1 ? q + 1 : -1); go(x > 0 ? q - 1 : -1); go(q + w < N ? q + w : -1); go(q - w);
-      }
-      if (!border && px.length < N / 50) for (const q of px) er[q] = 1;
-    }
-    masks.push(er); grow.push(d);
-  }
+  const erode = (m: Uint8Array) => { for (let i = 0; i < ERODE; i++) m = erode1(m); return m; };
+  const masks: [Uint8Array, number][] = [[local, 0], [cut, 0], [erode(local), ERODE], [erode(cut), ERODE]]; // and how far each was shrunk
 
   const minSize = Math.max(150, 0.001 * N);
   // components of a mask: pixel lists
@@ -226,24 +188,6 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
       if (px.length >= minSize) out.push(px);
     }
     return out;
-  };
-  const support = (quad: Pt[]) => {
-    // fraction of outline samples with an edge within 2 work px
-    let hit = 0, n = 0;
-    quad.forEach((a, k) => {
-      const b = quad[(k + 1) % 4];
-      for (let s = 0.1; s < 0.9; s += 0.04) {
-        n++;
-        const x = Math.round(a[0] + s * (b[0] - a[0])), y = Math.round(a[1] + s * (b[1] - a[1]));
-        let ok = false;
-        for (let dy = -2; dy <= 2 && !ok; dy++) for (let dx = -2; dx <= 2 && !ok; dx++) {
-          const X = x + dx, Y = y + dy;
-          if (X >= 0 && Y >= 0 && X < w && Y < h && edges[Y * w + X]) ok = true;
-        }
-        hit += +ok;
-      }
-    });
-    return hit / n;
   };
   // geometry of a pixel set (work px): quad, fill, aspect, white share
   const mark = new Uint8Array(N); // the pixel set of `shape`, cleared after each use (out of range reads as not set)
@@ -273,23 +217,21 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
   const looksCard = (s: ReturnType<typeof shape>) => s.fill >= 0.85 && s.aspect >= 1.2 && s.aspect <= 2 && s.white >= 0.55;
 
   // typical card area: median of the blobs that look like one card, over all masks
-  const blobs = masks.map((m, mi) => comps(m).map((px) => ({ px, s: shape(px), r: grow[mi] })));
+  const blobs = masks.map(([m, r]) => comps(m).map((px) => ({ px, s: shape(px), r })));
   const sizes = blobs.flatMap((b) => b.filter((c) => !c.r && looksCard(c.s)).map((c) => c.px.length)).sort((a, b) => a - b);
   const cardArea = found?.cardArea ? found.cardArea / (f * f) : sizes.length ? sizes[sizes.length >> 1] : 0;
   const cands: Cand[] = [];
-  // mostly white, edges along it, typical size
-  const scoreOf = (c: Cand) =>
-    Math.min(1, c.white / 0.6) ** 2 * (0.5 + 0.5 * c.edge) * (cardArea ? Math.exp(-((Math.log(c.size / cardArea) / 0.5) ** 2)) : 1);
-  const add = (px: number[], s: ReturnType<typeof shape>, r = 0) => {
+  const add = (px: number[], s: ReturnType<typeof shape>, r = 0): Cand => {
+    let size = px.length;
     if (r) { // an eroded blob: push each corner back out by r (along the diagonal from the centre)
       const cx = s.quad.reduce((a, p) => a + p[0], 0) / 4, cy = s.quad.reduce((a, p) => a + p[1], 0) / 4;
       s = { ...s, quad: s.quad.map(([x, y]) => { const d = Math.hypot(x - cx, y - cy) || 1; return [x + ((x - cx) / d) * r * 1.41, y + ((y - cy) / d) * r * 1.41] as Pt; }) };
       const per = s.quad.reduce((a, p, k) => a + Math.hypot(p[0] - s.quad[(k + 1) % 4][0], p[1] - s.quad[(k + 1) % 4][1]), 0);
-      px = { length: px.length + per * r } as number[];
+      size += per * r;
     }
-    const c = { quad: s.quad.map(([x, y]): Pt => [x * f, y * f]), score: 0, aspect: s.aspect, white: s.white, edge: support(s.quad), size: px.length };
-    c.score = scoreOf(c);
-    return c;
+    // mostly white, typical size
+    const score = Math.min(1, s.white / 0.6) ** 2 * (cardArea ? Math.exp(-((Math.log(size / cardArea) / 0.5) ** 2)) : 1);
+    return { quad: s.quad.map(([x, y]): Pt => [x * f, y * f]), score, aspect: s.aspect };
   };
   for (const list of blobs) for (const { px, s, r } of list) cands.push(add(px, s, r));
 
