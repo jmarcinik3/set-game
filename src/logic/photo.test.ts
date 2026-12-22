@@ -1,20 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { scene, type SceneOpts } from './fixtures/scene.ts';
-import { classify, confidence, detectAt, detectCards, features, flatten, warp } from './photo.ts';
+import { classify, confidence, detectAt, detectCards, features, flatten, warp, type Img } from './photo.ts';
 import { outlines } from './outline.ts';
 import { ATTRS, DECK } from './set.ts';
-import type { Pt } from './geom.ts';
+import { centre, dist, type Pt } from './geom.ts';
 
-const centre = (q: readonly Pt[]) => [q.reduce((s, p) => s + p[0], 0) / 4, q.reduce((s, p) => s + p[1], 0) / 4];
+const apart = (a: readonly Pt[], b: readonly Pt[]) => dist(centre(a), centre(b));
+// a true card straightened, its short side across
+const upright = (img: Img, q: Pt[]) => warp(img, dist(q[0], q[1]) > dist(q[1], q[2]) ? [q[1], q[2], q[3], q[0]] : q);
 
 // Pair each true card with the detected quad whose centre is nearest (within a quarter card).
 function run(o: SceneOpts) {
   const { img, truth } = scene(o);
   const found = detectCards(img);
   return truth.map((t) => {
-    const [tx, ty] = centre(t.corners);
-    const width = Math.hypot(t.corners[1][0] - t.corners[0][0], t.corners[1][1] - t.corners[0][1]);
-    const d = found.find((f) => { const [x, y] = centre(f.quad); return Math.hypot(x - tx, y - ty) < width / 4; });
+    const d = found.find((f) => apart(f.quad, t.corners) < dist(t.corners[0], t.corners[1]) / 4);
     return { truth: t.card, card: d ? d.card : undefined };
   });
 }
@@ -42,7 +42,7 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
       const found = detectCards(img);
       for (const t of truth.slice(0, 3)) {
         const [tx, ty] = centre(t.corners);
-        const known = found.filter((f) => Math.hypot(centre(f.quad)[0] - tx, centre(f.quad)[1] - ty) > 20).map((f) => f.quad);
+        const known = found.filter((f) => apart(f.quad, t.corners) > 20).map((f) => f.quad);
         expect(known.length, `seed ${seed}`).toBe(truth.length - 1);
         expect(detectAt(img, tx, ty, known)?.card, `seed ${seed} ${String(t.card)}`).toEqual(t.card);
         expect(detectAt(img, tx, ty, found.map((f) => f.quad)), 'known card').toBeNull();
@@ -56,8 +56,7 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
       const { img, truth } = scene({ seed: 99, cards: DECK.slice(k, k + 9), light: 0, noise: 0, rotate: 0, perspective: 0 });
       const found = detectCards(img);
       for (const t of truth) {
-        const [tx, ty] = centre(t.corners);
-        const d = found.find((f) => Math.hypot(centre(f.quad)[0] - tx, centre(f.quad)[1] - ty) < 20);
+        const d = found.find((f) => apart(f.quad, t.corners) < 20);
         expect(d?.card, String(t.card)).toEqual(t.card);
         for (const c of d!.conf!) expect(c, `confidence ${String(t.card)}`).toBeGreaterThan(0.8);
       }
@@ -87,7 +86,7 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
   });
 
   it('confidence drops near a threshold, for a poor layout fit and a tone near a shading cut', () => {
-    const clean = { count: 2, shape: [0.95, 0.6, 0.55] as [number, number, number], shading: [1, 0, 0] as [number, number, number], colour: [0, 1, 0] as [number, number, number], cost: 2, tones: [{ tint: 0.9, level: 1.05 }] };
+    const clean = { count: 2, shape: [0.95, 0.6, 0.55] as [number, number, number], shading: [1, 0, 0] as [number, number, number], colour: [0, 1, 0] as [number, number, number], cost: 2, tones: [{ tint: 0.9, level: 1.05 }], checks: [2, 2, 2] };
     for (const c of confidence(clean)) expect(c).toBeGreaterThan(0.99);
     expect(confidence({ ...clean, shape: [0.8, 0.8, 0.5] })[1]).toBeCloseTo(0.5);
     expect(confidence({ ...clean, colour: [0.5, 0.49, 0.01] })[3]).toBeLessThan(0.8);
@@ -120,8 +119,7 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
   it('reads a symbol whose outline is half faded by glare', () => {
     const { img, truth } = scene({ seed: 5, cards: DECK.filter((c) => c[0] === 1 && c[1] === 0 && c[2] === 2), light: 0, noise: 0, rotate: 0, perspective: 0 });
     for (const { card, corners: q } of truth) {
-      const len = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-      const c = warp(img, len(q[0], q[1]) > len(q[1], q[2]) ? [q[1], q[2], q[3], q[0]] : q);
+      const c = upright(img, q);
       const white = [0, 1, 2].map((k) => c.data[(75 * 100 + 8) * 4 + k]);
       for (let y = 75; y < 150; y++) {
         for (let x = 50; x < 100; x++) {
@@ -138,8 +136,7 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
   it("does not count a hard shadow in a card's corner as a symbol", () => {
     const { img, truth } = scene({ seed: 5, cards: DECK.filter((c) => c[0] === 0).slice(0, 12), light: 0, noise: 0, rotate: 0, perspective: 0 });
     for (const { card, corners: q } of truth) {
-      const len = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-      const c = warp(img, len(q[0], q[1]) > len(q[1], q[2]) ? [q[1], q[2], q[3], q[0]] : q);
+      const c = upright(img, q);
       for (let y = 0; y < 150; y++) {
         for (let x = 0; x < 100; x++) {
           if ((99 - x) / 50 + (149 - y) / 50 < 1) for (let k = 0; k < 3; k++) c.data[(y * 100 + x) * 4 + k] *= 0.6;

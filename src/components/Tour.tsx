@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { reducedMotion, useInert } from './media.ts';
 
 export interface TourStep {
   target: string; // value of a data-tour attribute on the page
@@ -10,7 +11,6 @@ export interface TourStep {
 // Step-by-step walkthrough: dims the page except the target element and shows a card beside it.
 export function Tour({ steps, onClose }: { steps: TourStep[]; onClose: () => void }) {
   const [i, setI] = useState(0);
-  const [back] = useState(() => document.activeElement as HTMLElement | null); // before the Next button's autoFocus
   // Target box in page coordinates, so scrolling moves the spotlight and card with the page and the
   // CSS transition only animates step changes.
   // `at`: the card's place: below or above the target, or (no room either side, e.g. the tall picker) a sheet at the foot of the screen
@@ -18,16 +18,7 @@ export function Tour({ steps, onClose }: { steps: TourStep[]; onClose: () => voi
   const step = steps[i];
   const card = useRef<HTMLDivElement>(null);
 
-  // the page behind is inert while the tour runs (keyboard and screen readers stay in the card); focus returns on close
-  useEffect(() => {
-    const root = document.getElementById('root');
-    root?.setAttribute('inert', '');
-    return () => {
-      root?.removeAttribute('inert');
-      // started from Help: that button is gone, so focus goes to the Help button
-      (back?.isConnected ? back : document.querySelector<HTMLElement>('[data-help]'))?.focus();
-    };
-  }, [back]);
+  useInert();
 
   useLayoutEffect(() => {
     // `scroll`: bring the target into view (on a step change only: a scroll of yours is not undone)
@@ -43,15 +34,14 @@ export function Tour({ steps, onClose }: { steps: TourStep[]; onClose: () => voi
       const nav = document.querySelector('.app-nav');
       const floor = nav && getComputedStyle(nav).position === 'fixed' ? nav.getBoundingClientRect().top : window.innerHeight;
       let r = el.getBoundingClientRect();
-      const ceil = 0;
-      // scroll the target clear of both; one taller than the gap starts at its top
-      const dy = r.top < ceil + 8 || r.height > floor - ceil - 16 ? r.top - ceil - 8 : Math.max(0, r.bottom + 8 - floor);
+      // scroll the target clear of it; one taller than the gap starts at its top
+      const dy = r.top < 8 || r.height > floor - 16 ? r.top - 8 : Math.max(0, r.bottom + 8 - floor);
       if (scroll && dy) window.scrollBy(0, dy);
       r = el.getBoundingClientRect();
-      const top = Math.max(r.top, ceil + 4), bottom = Math.min(r.bottom, floor - 4); // the part of it on screen
+      const top = Math.max(r.top, 4), bottom = Math.min(r.bottom, floor - 4); // the part of it on screen
       // the card below the target if it fits above the nav, else above it, else over its foot (height of the card as last shown)
       const h = (card.current?.offsetHeight ?? 190) + 16;
-      const at = bottom + h < floor ? 'below' : top - h > ceil ? 'above' : 'sheet';
+      const at = bottom + h < floor ? 'below' : top - h > 0 ? 'above' : 'sheet';
       if (bottom <= top) setBox(null); else setBox({ left: r.left + window.scrollX, top: top + window.scrollY, width: r.width, height: bottom - top, at, floor: floor + window.scrollY }); // scrolled off screen: no spotlight, card to the middle
     };
     dispatchEvent(new CustomEvent('set-tour-step', { detail: step.target })); // Solver shows the tab / input that holds the target
@@ -102,7 +92,7 @@ export function Tour({ steps, onClose }: { steps: TourStep[]; onClose: () => voi
       transform = 'translateY(-100%)'; // anchor by its bottom edge, whatever its height
     }
   }
-  const move = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : 'left 0.35s ease, top 0.35s ease, width 0.35s ease, height 0.35s ease, transform 0.35s ease';
+  const move = reducedMotion() ? 'none' : 'left 0.35s ease, top 0.35s ease, width 0.35s ease, height 0.35s ease, transform 0.35s ease';
 
   // Portal to <body> so styles of wherever the tour is mounted (e.g. .palette) do not leak in.
   return createPortal(

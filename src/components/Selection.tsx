@@ -4,13 +4,13 @@ import type { Row } from '../logic/filter.ts';
 import { ATTRS, VALUES } from '../logic/set.ts';
 import { INK as CARD_INK } from './CardSvg.tsx';
 
-const FILTER_LABEL = ['Number', 'Shape', 'Shading', 'Color'];
-export const SHAPE_ICON = ['diamond', 'oval', 'squiggle'];
+export const LABEL = ['Number', 'Shape', 'Shading', 'Color'];
+// colour, number, shape, shading: roughly the order the attributes are noticed
+export const ROW_ORDER = [3, 0, 1, 2];
 
 // Filter: one row per attribute. Tap a value to include it; several values in a row mean OR.
 // `implied[a]`: the one value of attribute a left among the cards the search matches (shown as selected).
-export function FilterRows({ rows, implied, matched, onChange, order = [0, 1, 2, 3], verb = 'Filter by', aside }: {
-  order?: readonly number[]; // attribute order: the picker's rows first, then its columns
+export function FilterRows({ rows, implied, matched, onChange, verb = 'Filter by', aside }: {
   rows: readonly Row[];
   implied: readonly (number | null)[];
   matched: readonly (readonly (string | null)[])[]; // the typed word this value's name starts with
@@ -30,14 +30,14 @@ export function FilterRows({ rows, implied, matched, onChange, order = [0, 1, 2,
   };
   return (
     <div className="filter-rows">
-      {order.map((a) => {
+      {ROW_ORDER.map((a) => {
         const attr = ATTRS[a];
         const r = rows[a];
         return (
           <div key={attr} className="filter-line">
-            <span>{FILTER_LABEL[a]}</span>
+            <span>{LABEL[a]}</span>
             <div className="filter-row">
-              <div className="segmented" role="group" aria-label={`${verb} ${FILTER_LABEL[a].toLowerCase()}`}>
+              <div className="segmented" role="group" aria-label={`${verb} ${LABEL[a].toLowerCase()}`}>
                 {VALUES[attr].map((name, v) => {
                   const sel = picks(r).includes(v);
                   const on = sel || implied[a] === v;
@@ -91,7 +91,7 @@ export function MergedIcon({ attrs, vals, maxH = Infinity, edge }: { attrs: numb
     <svg viewBox={`0 0 60 ${h}`} width={Math.min(22, (maxH * 60) / h)} height={Math.min((22 * h) / 60, maxH)} aria-hidden>
       {Array.from({ length: n }, (_, i) => {
         const p = { fill: shading <= 0 ? ink : 'none', stroke: ink, strokeWidth: 4, style: edge ? { stroke: edge } : undefined }; // a var() works in style, not in an attribute
-        const name = shape < 0 ? 'rect' : SHAPE_ICON[shape];
+        const name = shape < 0 ? 'rect' : VALUES.shape[shape];
         const [left, right] = STRIPE_SPAN[name];
         return (
           <g key={i} transform={`translate(0 ${i * 36})`}>

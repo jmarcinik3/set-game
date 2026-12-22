@@ -6,7 +6,7 @@ import { templates, TH, TW } from './shapes.ts';
 // wins. fill = share of the box filled (diamonds ~half); ends = mean height of the outer 20% of columns over the
 // tallest (diamond tips thin); bend = mean distance of the centreline from its straight-line trend (squiggles bend).
 const SC = [0.1, 0.15, 0.02];
-export const shapeNumbers = (m: Uint8Array): number[] => {
+const shapeNumbers = (m: Uint8Array): number[] => {
   const w: number[] = [], c: number[] = []; // per column: ink height and its centre
   for (let i = 0; i < TW; i++) { let n = 0, s = 0; for (let j = 0; j < TH; j++) if (m[j * TW + i]) { n++; s += j; } w.push(n); c.push(n ? s / n : TH / 2); }
   const mean = (a: number[]) => a.reduce((s, v) => s + v, 0) / a.length, k = Math.round(TW * 0.2), top = Math.max(...w) || 1;
@@ -15,6 +15,6 @@ export const shapeNumbers = (m: Uint8Array): number[] => {
 };
 let art: number[][] | null = null;
 export function shapeNearest(m: Uint8Array): number {
-  const x = shapeNumbers(m), d = (art ??= templates().map((v) => shapeNumbers(v[0]))).map((c) => c.reduce((s, v, i) => s + (v - x[i]) ** 2, 0));
+  const x = shapeNumbers(m), d = (art ??= templates().map(shapeNumbers)).map((c) => c.reduce((s, v, i) => s + (v - x[i]) ** 2, 0));
   return d.indexOf(Math.min(...d));
 }

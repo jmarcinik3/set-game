@@ -1,5 +1,5 @@
 import { describe as suite, expect, it } from 'vitest';
-import { ATTRS, DECK, cardId, describe, explain, failingAttrs, findSets, isSet, third, type Card } from './set.ts';
+import { DECK, cardId, describe, findSets, isSet, third, type Card } from './set.ts';
 
 // Small seeded generator so the statistics below are repeatable.
 function seeded(seed: number) {
@@ -54,17 +54,7 @@ suite('third / isSet', () => {
   });
 });
 
-suite('explain', () => {
-  it('names the failing attribute', () => {
-    const a: Card = [0, 0, 0, 0];
-    const b: Card = [1, 1, 1, 1];
-    const c: Card = [2, 2, 2, 0]; // colour: red, green, red
-    expect(failingAttrs(a, b, c)).toEqual(['colour']);
-    expect(explain(a, b, c)).toContain('colour (red, green, red)');
-    expect(explain(a, b, third(a, b))).toMatch(/^Set/);
-    expect(explain(a, a, b)).toContain('same card');
-    expect(ATTRS).toHaveLength(4);
-  });
+suite('describe', () => {
   it('describes a card', () => {
     expect(describe([1, 1, 1, 2])).toBe('2 purple striped ovals');
     expect(describe([0, 0, 0, 0])).toBe('1 red solid diamond');

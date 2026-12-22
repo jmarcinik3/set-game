@@ -82,32 +82,32 @@ export function normalise(pts: readonly Pt[], filled: (x: number, y: number) => 
   return m;
 }
 
+// Whether (x, y) is inside the polygon, and its squared distance to the outline.
+export function toPoly(poly: readonly Pt[], x: number, y: number): { inside: boolean; d2: number } {
+  let inside = false, d2 = Infinity;
+  for (let k = 0, l = poly.length - 1; k < poly.length; l = k++) {
+    const [ax, ay] = poly[l], [bx, by] = poly[k];
+    if (ay > y !== by > y && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
+    const dx = bx - ax, dy = by - ay;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    d2 = Math.min(d2, (x - ax - t * dx) ** 2 + (y - ay - t * dy) ** 2);
+  }
+  return { inside, d2 };
+}
+
 // Filled template (outline plus the 1.5-unit half stroke), rasterised at 2 px per unit (about a warped card's
-// scale) and normalised like a detected symbol. Each also gets its mirror images: a card can lie either way up
-// and the squiggle is not mirror-symmetric.
-function template(poly: Pt[]): Uint8Array[] {
+// scale) and normalised like a detected symbol.
+function template(poly: Pt[]): Uint8Array {
   const K = 2, H = 1.5, W = 60 * K, Hh = 30 * K;
   const g = new Uint8Array(W * Hh);
   const pts: Pt[] = [];
   for (let j = 0; j < Hh; j++) {
     for (let i = 0; i < W; i++) {
-      const x = (i + 0.5) / K, y = (j + 0.5) / K;
-      let inside = false, d2 = Infinity;
-      for (let k = 0, l = poly.length - 1; k < poly.length; l = k++) {
-        const [ax, ay] = poly[l], [bx, by] = poly[k];
-        if (ay > y !== by > y && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
-        const dx = bx - ax, dy = by - ay;
-        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
-        d2 = Math.min(d2, (x - ax - t * dx) ** 2 + (y - ay - t * dy) ** 2);
-      }
+      const { inside, d2 } = toPoly(poly, (i + 0.5) / K, (j + 0.5) / K);
       if (inside || d2 < H * H) { g[j * W + i] = 1; pts.push([i, j]); }
     }
   }
-  const m = normalise(pts, (x, y) => x >= 0 && y >= 0 && x < W && y < Hh && g[y * W + x] === 1);
-  const flip = (fx: boolean, fy: boolean) =>
-    m.map((_, k) => { const i = k % TW, j = (k - i) / TW; return m[(fy ? TH - 1 - j : j) * TW + (fx ? TW - 1 - i : i)]; });
-  return [m, flip(true, false), flip(false, true), flip(true, true)];
+  return normalise(pts, (x, y) => x >= 0 && y >= 0 && x < W && y < Hh && g[y * W + x] === 1);
 }
-let cache: Uint8Array[][] | null = null;
-export const templates = () => (cache ??= OUTLINES.map(template));
+export const templates = () => OUTLINES.map(template);
 

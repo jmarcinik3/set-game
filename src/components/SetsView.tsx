@@ -7,6 +7,7 @@ import { Icon, SetCard } from './CardSvg.tsx';
 // A bitmask per set of the cards shown (bit k = card k; FULL = all 3).
 const FULL = 7;
 const has = (m: number, k: number) => ((m >> k) & 1) === 1;
+const shownOf = (s: readonly number[], m: number) => s.filter((_, k) => has(m, k));
 
 // The parent remounts this when the sets change (a pick that adds no set keeps what you revealed).
 export function SetsView({
@@ -31,7 +32,7 @@ export function SetsView({
   useEffect(() => () => hoverRef.current(null), []); // remounted for new sets: drop the old highlight
   const show = (r: number[]) => {
     const n = hovered.current; // the row under the pointer lights its newly revealed cards at once
-    if (n !== null) onHover(r[n] ? sets[n].filter((_, k) => has(r[n], k)) : null);
+    if (n !== null) onHover(r[n] ? shownOf(sets[n], r[n]) : null);
     setRev(r);
   };
   const all = rev.every((r) => r === FULL);
@@ -39,7 +40,7 @@ export function SetsView({
 
   const reveal = (n: number, bit: number) => show(rev.map((r, i) => (i === n ? r | bit : r)));
   const name = (s: readonly number[], m: number) => {
-    const shown = s.filter((_, k) => has(m, k)).map((i) => describe(DECK[ids[i]]));
+    const shown = shownOf(s, m).map((i) => describe(DECK[ids[i]]));
     return m === FULL ? shown.join(', ') : m ? `Hint: ${shown.join(', ')}` : 'Hidden set';
   };
 
@@ -47,7 +48,7 @@ export function SetsView({
     <div className="sets-tools">
       {extra}
       <button type="button" className="icon-toggle" aria-pressed={all} aria-label="Show all sets" title="Show all sets" onClick={() => show(sets.map(() => (all ? 0 : FULL)))}>
-        <Icon name={all ? 'eye' : 'eye-off'} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+        <Icon name={all ? 'eye' : 'eye-off'} />
       </button>
     </div>
   );
@@ -64,7 +65,7 @@ export function SetsView({
         if (n === hovered.current) return;
         hovered.current = n;
         const s = sets[n];
-        onHover(s && rev[n] ? s.filter((_, k) => has(rev[n], k)) : null);
+        onHover(s && rev[n] ? shownOf(s, rev[n]) : null);
       }}
       onMouseLeave={() => {
         hovered.current = null;
@@ -78,7 +79,7 @@ export function SetsView({
             role="group"
             aria-label={name(s, rev[n])}
             tabIndex={rev[n] ? 0 : undefined}
-            onFocus={() => rev[n] && onHover(s.filter((_, k) => has(rev[n], k)))}
+            onFocus={() => rev[n] && onHover(shownOf(s, rev[n]))}
             onBlur={() => onHover(null)}
           >
             {s.map((i, k) =>

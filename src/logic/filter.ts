@@ -5,16 +5,17 @@
 import { ATTRS, describe, VALUES, type Card } from './set.ts';
 
 export type Row = { inc: number[]; exc: number[]; not: boolean; rel: 'same' | 'diff' | null };
-export type Loose = { raw: string; neg: boolean; alts: string[] };
-export type Parsed = { rows: Row[]; loose: Loose[] };
+export const noRow = (): Row => ({ inc: [], exc: [], not: false, rel: null });
+type Loose = { raw: string; neg: boolean; alts: string[] };
+type Parsed = { rows: Row[]; loose: Loose[] };
 
-export const ATTR_NAMES = ['number', 'shape', 'shading', 'color'];
-export const valueOf = (w: string, a: number) => VALUES[ATTRS[a]].findIndex((n) => w === n || w === `${n}s`);
-const attrOf = (w: string) => ATTR_NAMES.indexOf(w === 'colour' ? 'color' : w);
+const ATTR_NAMES = ['number', 'shape', 'shading', 'color'];
+const valueOf = (w: string, a: number) => VALUES[ATTRS[a]].findIndex((n) => w === n || w === `${n}s`);
+export const attrOf = (w: string) => ATTR_NAMES.indexOf(w === 'colour' ? 'color' : w);
 const uniq = (xs: number[]) => [...new Set(xs)];
 
 export function parse(query: string): Parsed {
-  const rows: Row[] = ATTRS.map(() => ({ inc: [], exc: [], not: false, rel: null }));
+  const rows: Row[] = ATTRS.map(noRow);
   const loose: Loose[] = [];
   for (const raw of query.toLowerCase().split(/\s+/).filter(Boolean)) {
     const rel = /^(same|diff):(\w+)$/.exec(raw);
@@ -60,7 +61,7 @@ export function update(query: string, rows: Row[]): string {
   const old = parse(query).rows;
   const key = (r: Row) => JSON.stringify([[...r.inc].sort(), [...r.exc].sort(), r.not, r.rel]);
   const changed = rows.map((r, a) => key(r) !== key(old[a]));
-  const only = (a: number) => serialize({ rows: rows.map((r, i) => (i === a ? r : { inc: [], exc: [], not: false, rel: null })), loose: [] });
+  const only = (a: number) => serialize({ rows: rows.map((r, i) => (i === a ? r : noRow())), loose: [] });
   const out: string[] = [];
   const placed = new Set<number>();
   for (const t of query.split(/\s+/).filter(Boolean)) {
@@ -75,18 +76,12 @@ export function update(query: string, rows: Row[]): string {
   return out.filter(Boolean).join(' ');
 }
 
-// Active rows are joined with AND (or OR when anyRow); loose words always must hold.
-export function matches(c: Card, p: Parsed, anyRow = false, picks: readonly Card[] = []): boolean {
-  const results: boolean[] = [];
-  p.rows.forEach((r, a) => {
-    const rel = r.rel && picks.length > 0;
-    if (!r.inc.length && !r.exc.length && !rel) return;
-    let ok = !r.inc.length || r.inc.includes(c[a]) !== r.not;
-    if (r.exc.includes(c[a])) ok = false;
-    if (rel) ok = ok && picks.some((q) => q[a] === c[a]) === (r.rel === 'same');
-    results.push(ok);
+// Every active row and every loose word must hold.
+export function matches(c: Card, p: Parsed, picks: readonly Card[] = []): boolean {
+  const rowsOk = p.rows.every((r, a) => {
+    const rel = !r.rel || !picks.length || picks.some((q) => q[a] === c[a]) === (r.rel === 'same');
+    return (!r.inc.length || r.inc.includes(c[a]) !== r.not) && !r.exc.includes(c[a]) && rel;
   });
-  const rowsOk = !results.length || (anyRow ? results.some(Boolean) : results.every(Boolean));
   const text = describe(c).split(' ');
   return rowsOk && p.loose.every((l) => l.alts.some((w) => text.some((t) => t.startsWith(w))) !== l.neg);
 }

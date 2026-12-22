@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DECK, type Card } from './set.ts';
 import { matches, parse, serialize, update } from './filter.ts';
 
-const count = (q: string, anyRow = false, picks: Card[] = []) => DECK.filter((c) => matches(c, parse(q), anyRow, picks)).length;
+const count = (q: string, picks: Card[] = []) => DECK.filter((c) => matches(c, parse(q), picks)).length;
 
 describe('filter language', () => {
   it('round-trips through the text form', () => {
@@ -15,7 +15,6 @@ describe('filter language', () => {
     expect(count('red|green oval')).toBe(18);
     expect(count('!red|green')).toBe(27);
     expect(count('-red -striped')).toBe(36);
-    expect(count('red oval', true)).toBe(45); // any row: 27 + 27 - 9
     expect(count('-ov')).toBe(54); // loose negative prefix
     expect(count('!ov')).toBe(54); // "!" excludes loose words too
     // "!" beside a positive token of the same row excludes, in either order
@@ -27,8 +26,8 @@ describe('filter language', () => {
   });
   it('compares with the picked cards', () => {
     const picks: Card[] = [[0, 0, 0, 0], [1, 1, 1, 0]];
-    expect(count('same:color', false, picks)).toBe(27);
-    expect(count('diff:shape', false, picks)).toBe(27);
+    expect(count('same:color', picks)).toBe(27);
+    expect(count('diff:shape', picks)).toBe(27);
     expect(count('same:color')).toBe(81); // no picks: ignored
   });
   it('keeps the typed order when a row changes', () => {

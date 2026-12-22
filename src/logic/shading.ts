@@ -2,9 +2,8 @@
 // white). Values: 0 solid, 1 striped, 2 open (set.ts order). Only the mean tone counts, so stripes too fine or too
 // blurred to see still read as striped: they tint the inside.
 import type { Shade } from './photo.ts';
-import { select } from './select.ts';
+import { median } from './select.ts';
 
-const median = (a: ArrayLike<number>) => select(a, a.length >> 1);
 export const hasInterior = (s: Shade) => s.v.reduce((n, v) => n + (Number.isNaN(v) ? 0 : 1), 0) >= 20;
 
 // tint: how much darker the inside is than the paper round the symbol (0 = the same). level: the inside on a scale from

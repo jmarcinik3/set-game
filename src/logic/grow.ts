@@ -14,16 +14,16 @@
 // 5. Symbols (`merge`): `symbolCards` reads the cards from their symbols alone. The grown cards teach it card size and paper
 //    brightness; it adds the cards whose borders do not show and replaces grown ones that disagree with their symbols.
 // Every step with its branches: docs/ALGORITHM.md (keep it current).
-import { apply, area, homography, type Mat3, type Pt } from './geom.ts';
+import { apply, area, box, centre, dist, homography, inQuad, mapAll, share, solve, type Mat3, type Pt } from './geom.ts';
 import { outlines } from './outline.ts';
-import { select } from './select.ts';
+import { median, select } from './select.ts';
 import { INK, inkDepth, symbolCards } from './symbols.ts';
 import type { Img } from './photo.ts';
 
 type Q = Pt[];
 type Card = { q: Q; score: number };
 const CW = 100, CH = 155; // a card on the plane (short side first)
-const PLANE: Q = [[0, 0], [CW, 0], [CW, CH], [0, CH]];
+const PLANE: Q = box(CW, CH);
 const WORK = 800, CANNY_Q = 0.9, SIGMA = 1, ACC = 0.55, ACC3 = 0.4, TOL = 0.08, SNAPS = [2, 4, 6, 9, 12], SHIFT_SCALE = 0.5;
 
 // a step of the run, for illustration (the demo page draws them)
@@ -38,8 +38,7 @@ export type Step =
   | { kind: 'done'; quads: Q[] };
 
 // ---------- pixels
-// downscale by a whole-pixel box average (each output pixel the mean of the source pixels under it)
-// box filter with fractional pixel weights: whole-pixel boxes alternate 1 and 2 px at ratios like 1.8 and cost cards
+// downscale: box filter with fractional pixel weights: whole-pixel boxes alternate 1 and 2 px at ratios like 1.8 and cost cards
 function shrink(img: Img, w: number, h: number): Img {
   const W0 = img.width, H0 = img.height, s = img.data, out = new Uint8ClampedArray(w * h * 4), fx = W0 / w, fy = H0 / h;
   for (let y = 0; y < h; y++) {
@@ -79,9 +78,9 @@ function blur(v: Float32Array, w: number, h: number, sigma: number): Float32Arra
   }
   return b;
 }
-// Canny: Sobel, thin to the ridge, keep ridges above the q-quantile of ridge strength and those joined to them above half
-export function canny(grey: Float32Array, w: number, h: number, q = CANNY_Q, sigma = SIGMA): Uint8Array {
-  const v = blur(grey, w, h, sigma), mag = new Float32Array(w * h), gx = new Float32Array(w * h), gy = new Float32Array(w * h), nms = new Float32Array(w * h);
+// Canny: Sobel, thin to the ridge, keep ridges above the CANNY_Q quantile of ridge strength and those joined to them above half
+function canny(grey: Float32Array, w: number, h: number): Uint8Array {
+  const v = blur(grey, w, h, SIGMA), mag = new Float32Array(w * h), gx = new Float32Array(w * h), gy = new Float32Array(w * h), nms = new Float32Array(w * h);
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
     const i = y * w + x, nw = v[i - w - 1], n = v[i - w], ne = v[i - w + 1], we = v[i - 1], e = v[i + 1], sw = v[i + w - 1], so = v[i + w], se = v[i + w + 1];
     gx[i] = ne + 2 * e + se - nw - 2 * we - sw;
@@ -99,7 +98,7 @@ export function canny(grey: Float32Array, w: number, h: number, q = CANNY_Q, sig
     else d = r < T1 ? 1 : r > T2 ? w : gx[i] * gy[i] > 0 ? w + 1 : w - 1; // neighbour offset across the edge
     if (mag[i] >= mag[i + d] && mag[i] >= mag[i - d]) nms[i] = mag[i];
   }
-  const ridge = nms.filter((x) => x > 0), hi = ridge.length ? select(ridge, Math.floor(ridge.length * q)) : 1, lo = hi / 2, out = new Uint8Array(w * h), st: number[] = [];
+  const ridge = nms.filter((x) => x > 0), hi = ridge.length ? select(ridge, Math.floor(ridge.length * CANNY_Q)) : 1, lo = hi / 2, out = new Uint8Array(w * h), st: number[] = [];
   nms.forEach((m, i) => { if (m >= hi) { out[i] = 1; st.push(i); } });
   const nb8 = [-w - 1, -w, -w + 1, -1, 1, w - 1, w, w + 1];
   while (st.length) { const i = st.pop()!; for (const d of nb8) { const j = i + d; if (j > 0 && j < w * h && !out[j] && nms[j] >= lo) { out[j] = 1; st.push(j); } } }
@@ -107,16 +106,15 @@ export function canny(grey: Float32Array, w: number, h: number, q = CANNY_Q, sig
 }
 
 // ---------- geometry
-const mid = (v: number[]) => [...v].sort((x, y) => x - y)[v.length >> 1];
-const ctr = (q: Q): Pt => [q.reduce((s, p) => s + p[0], 0) / 4, q.reduce((s, p) => s + p[1], 0) / 4];
-const inside = (q: Q, [x, y]: Pt) => { const z = q.map((p, k) => { const r = q[(k + 1) % 4]; return Math.sign((r[0] - p[0]) * (y - p[1]) - (r[1] - p[1]) * (x - p[0])); }); return z.every((v) => v >= 0) || z.every((v) => v <= 0); };
-const side = (q: Q, k: number) => Math.hypot(q[(k + 1) % 4][0] - q[k][0], q[(k + 1) % 4][1] - q[k][1]);
+const side = (q: Q, k: number) => dist(q[k], q[(k + 1) % 4]);
+// a quad's short and long side, each the mean of its two opposite sides
+const sizeOf = (q: Q): [number, number] => { const a = (side(q, 0) + side(q, 2)) / 2, b = (side(q, 1) + side(q, 3)) / 2; return [Math.min(a, b), Math.max(a, b)]; };
 // corners clockwise on screen, starting so that the first side is a short side
 function order(q: Q): Q {
-  const c = ctr(q), s = [...q].sort((a, b) => Math.atan2(a[1] - c[1], a[0] - c[0]) - Math.atan2(b[1] - c[1], b[0] - c[0]));
+  const c = centre(q), s = [...q].sort((a, b) => Math.atan2(a[1] - c[1], a[0] - c[0]) - Math.atan2(b[1] - c[1], b[0] - c[0]));
   return side(s, 0) <= side(s, 1) ? s : [s[1], s[2], s[3], s[0]];
 }
-// weighted least-squares homography from n >= 4 point pairs (h33 = 1), normal equations + Gauss
+// weighted least-squares homography from n >= 4 point pairs (h33 = 1), normal equations; null: no such plane
 function fitH(src: Q, dst: Q, w?: number[]): Mat3 | null {
   const A = Array.from({ length: 8 }, () => Array.from({ length: 9 }, () => 0));
   src.forEach(([x, y], i) => {
@@ -124,24 +122,20 @@ function fitH(src: Q, dst: Q, w?: number[]): Mat3 | null {
     for (const [r, b] of [[[x, y, 1, 0, 0, 0, -u * x, -u * y], u], [[0, 0, 0, x, y, 1, -v * x, -v * y], v]] as [number[], number][])
       for (let a = 0; a < 8; a++) { for (let c = 0; c < 8; c++) A[a][c] += wi * r[a] * r[c]; A[a][8] += wi * r[a] * b; }
   });
-  for (let c = 0; c < 8; c++) {
-    let p = c; for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
-    if (Math.abs(A[p][c]) < 1e-12) return null;
-    [A[c], A[p]] = [A[p], A[c]];
-    for (let r = 0; r < 8; r++) if (r !== c) { const f = A[r][c] / A[c][c]; for (let k = c; k < 9; k++) A[r][k] -= f * A[c][k]; }
-  }
-  return [...A.map((r, i) => r[8] / A[i][i]), 1];
+  const h = solve(A, 1e-12);
+  return h.includes(null) ? null : [...(h as number[]), 1];
 }
-const map = (H: Mat3, q: Q): Q => q.map(([x, y]) => apply(H, x, y));
 // a card on the plane centred at (cx, cy)
 const rect = ([cx, cy]: Pt): Q => PLANE.map(([x, y]): Pt => [cx + x - CW / 2, cy + y - CH / 2]);
-// the whole photo warped onto the plane, `max` px on its long side; `back` maps flat px to photo px
-function planeWarp(img: Img, H: Mat3, max: number): (Img & { back: Mat3 }) | null {
-  const box: Q = [[0, 0], [img.width, 0], [img.width, img.height], [0, img.height]], P = map(H, box);
+// the whole photo warped onto the plane (long side 400-1600 px), a card about SHIFT_SCALE times its `cardPx` wide in the photo;
+// `back` maps flat px to photo px; null: a degenerate perspective
+function planeWarp(img: Img, H: Mat3, cardPx: number): (Img & { back: Mat3 }) | null {
+  const photo = box(img.width, img.height), P = mapAll(H, photo);
   const x0 = Math.min(...P.map((p) => p[0])), x1 = Math.max(...P.map((p) => p[0])), y0 = Math.min(...P.map((p) => p[1])), y1 = Math.max(...P.map((p) => p[1]));
-  if (!(x1 > x0 && y1 > y0)) return null;
-  const s = max / Math.max(x1 - x0, y1 - y0), W = Math.max(1, Math.round((x1 - x0) * s)), Hh = Math.max(1, Math.round((y1 - y0) * s));
-  const back = homography(P.map(([u, v]): Pt => [(u - x0) * s, (v - y0) * s]), box);
+  const ext = Math.max(x1 - x0, y1 - y0);
+  if (!(x1 > x0 && y1 > y0 && isFinite(ext))) return null;
+  const s = Math.min(1600, Math.max(400, (SHIFT_SCALE * ext * cardPx) / CW)) / ext, W = Math.max(1, Math.round((x1 - x0) * s)), Hh = Math.max(1, Math.round((y1 - y0) * s));
+  const back = homography(P.map(([u, v]): Pt => [(u - x0) * s, (v - y0) * s]), photo);
   const d = new Uint8ClampedArray(W * Hh * 4), src = img.data, IW = img.width, IH = img.height;
   for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
     const [u, v] = apply(back, x + 0.5, y + 0.5), X = Math.round(u), Y = Math.round(v), k = (y * W + x) * 4;
@@ -156,7 +150,7 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   // ---------- 1. the 800 px photo and its edges
   const k = Math.min(1, WORK / Math.max(full.width, full.height));
   const img = k < 1 ? shrink(full, Math.round(full.width * k), Math.round(full.height * k)) : full;
-  const W = img.width, Hh = img.height, grey = greyOf(img), medLum = select(grey, grey.length >> 1);
+  const W = img.width, Hh = img.height, grey = greyOf(img), medLum = median(grey);
   trace?.({ kind: 'work', img, k });
   const edges = canny(grey, W, Hh);
   trace?.({ kind: 'edges', edges });
@@ -219,22 +213,22 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   const snap = (q: Q, R: number): Q => snapAll(q, [R])[0];
   // a point at (a, b) of the quad (0..1 along side 0, 0..1 along side 3; outside 0..1 is beyond the border); -1 off the photo
   const at = (q: Q, a: number, b: number) => { const x = Math.round(q[0][0] + (q[1][0] - q[0][0]) * a + (q[3][0] - q[0][0]) * b), y = Math.round(q[0][1] + (q[1][1] - q[0][1]) * a + (q[3][1] - q[0][1]) * b); return x >= 0 && y >= 0 && x < W && y < Hh ? grey[y * W + x] : -1; };
+  // the median of the readings on the photo; -1 when none is
+  const seen = (v: number[]) => { const ok = v.filter((x) => x >= 0); return ok.length ? median(ok) : -1; };
   // a card, not a dark gap or table: the median of 16 points on a ring 10% inside the border is above the photo median
   const ring = (q: Q) => {
     const v: number[] = [];
     for (const t of [0.2, 0.4, 0.6, 0.8]) v.push(at(q, t, 0.1), at(q, t, 0.9), at(q, 0.1, t), at(q, 0.9, t));
-    const ok = v.filter((x) => x >= 0).sort((x, y) => x - y);
-    return ok.length ? ok[ok.length >> 1] : -1;
+    return seen(v);
   };
   const bright = (q: Q) => ring(q) > medLum;
   // a card on the table, not a symbol on a card: on 2+ sides, just outside (the brighter of 6% and 15% out, so a
   // symbol's own dark stroke is not table) is 0.08 darker than 10% inside (median of 4 points); off the photo counts
   const framed = (q: Q) => {
-    const med = (v: number[]) => { const o = v.filter((x) => x >= 0).sort((x, y) => x - y); return o.length ? o[o.length >> 1] : -1; };
     const sides: ((d: number, t: number) => [number, number])[] = [(d, t) => [t, d], (d, t) => [1 - d, t], (d, t) => [t, 1 - d], (d, t) => [d, t]];
     let n = 0;
     for (const f of sides) {
-      const ins = med([0.2, 0.4, 0.6, 0.8].map((t) => at(q, ...f(0.1, t)))), out = med([0.2, 0.4, 0.6, 0.8].map((t) => { const a = at(q, ...f(-0.06, t)), b = at(q, ...f(-0.15, t)); return a < 0 || b < 0 ? -1 : Math.max(a, b); }));
+      const ins = seen([0.2, 0.4, 0.6, 0.8].map((t) => at(q, ...f(0.1, t)))), out = seen([0.2, 0.4, 0.6, 0.8].map((t) => { const a = at(q, ...f(-0.06, t)), b = at(q, ...f(-0.15, t)); return a < 0 || b < 0 ? -1 : Math.max(a, b); }));
       if (out < 0 || ins - out >= 0.08) n++;
     }
     return n >= 2;
@@ -244,32 +238,36 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
 
   // ---------- 2. seed: each candidate snapped at every distance in SNAPS, its best result that is card-shaped, bright and framed
   const seedCands: Card[] = [];
-  for (const q0 of outlines(img).map((q) => order([...q])).filter(seedLike)) {
+  for (const q0 of outlines(img).map(order).filter(seedLike)) {
     const best = snapAll(q0, SNAPS).map(order).filter((q) => seedLike(q) && bright(q) && framed(q)).map((q) => ({ q, score: coverage(q).mean })).sort((a, b) => b.score - a.score)[0];
     if (best) seedCands.push(best);
   }
   trace?.({ kind: 'seeds', cands: seedCands });
   const seed = [...seedCands].sort((a, b) => b.score - a.score)[0];
   trace?.({ kind: 'seed', q: seed?.q ?? null });
-  if (!seed) { const q = merge([]).map((c) => c.q); trace?.({ kind: 'done', quads: q }); return q.map((c) => c.map(([x, y]): Pt => [x / k, y / k])); }
+  const finish = (grown: Card[]) => {
+    const quads = merge(grown).map((c) => c.q.map(([x, y]): Pt => [x / k, y / k]));
+    trace?.({ kind: 'done', quads });
+    return quads;
+  };
+  if (!seed) return finish([]);
   // ---------- 5. cards from the symbols (symbols.ts), checked against the grown ones: each side learns from the other
   function merge(grown: Card[]): Card[] {
     const depth = inkDepth(img), sy = symbolCards(img, depth);
     if (!sy.H || sy.rows < 2) return grown;
-    // share of q inside c, on an 8x8 grid of points across q; `same`: of each in the other, the smaller
-    const share = (q: Q, c: Q) => { let n = 0; for (let i = 0.5; i < 8; i++) for (let j = 0.5; j < 8; j++) { const u = i / 8, v = j / 8; if (inside(c, [(1 - v) * ((1 - u) * q[0][0] + u * q[1][0]) + v * ((1 - u) * q[3][0] + u * q[2][0]), (1 - v) * ((1 - u) * q[0][1] + u * q[1][1]) + v * ((1 - u) * q[3][1] + u * q[2][1])])) n++; } return n / 64; };
-    const same = (a: Q, b: Q) => Math.min(share(a, b), share(b, a)), touch = (a: Q, b: Q) => share(a, b) > 0.2 || share(b, a) > 0.2;
+    // `same`: the share of each in the other, the smaller
+    const same = (a: Q, b: Q) => Math.min(share(a, b, 8), share(b, a, 8)), touch = (a: Q, b: Q) => share(a, b, 8) > 0.2 || share(b, a, 8) > 0.2;
     // the grown cards teach the card's size in symbol lengths (it differs between editions)
     let sc = sy.cards;
     const twin = grown.filter((c) => sc.some((q) => same(q, c.q) > 0.6));
     if (twin.length >= 3) {
-      const d = twin.map((c) => { const p = map(sy.H!, c.q), a = (side(p, 0) + side(p, 2)) / 2, b = (side(p, 1) + side(p, 3)) / 2; return [Math.min(a, b), Math.max(a, b)]; });
-      sc = sy.size(mid(d.map((x) => x[0])), mid(d.map((x) => x[1])));
+      const d = twin.map((c) => sizeOf(mapAll(sy.H!, c.q)));
+      sc = sy.size(median(d.map((x) => x[0])), median(d.map((x) => x[1])));
     }
     // and what paper looks like: brightness of the ring inside the border; and a ring 15% in crosses few symbols
-    const rs = (twin.length ? twin.map((c) => c.q) : sc).map(ring), rm = mid(rs);
+    const rs = (twin.length ? twin.map((c) => c.q) : sc).map(ring), rm = median(rs);
     const inkOn = (q: Q) => {
-      let n = 0, on = 0; const c = ctr(q);
+      let n = 0, on = 0; const c = centre(q);
       for (let k = 0; k < 4; k++) for (let u = 0.02; u < 1; u += 0.04) {
         const [x, y] = [0, 1].map((i) => Math.round(c[i] + (q[k][i] + (q[(k + 1) % 4][i] - q[k][i]) * u - c[i]) * 0.85));
         if (x >= 0 && y >= 0 && x < W && y < Hh) { n++; on += +(depth[y * W + x] > INK); }
@@ -289,30 +287,27 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   }
   const H0 = fitH(seed.q, PLANE);
   if (!H0) { trace?.({ kind: 'done', quads: [] }); return []; } // a seed with coincident corners has no plane
-  const cards: Card[] = [{ q: seed.q, score: seed.score }];
+  const cards: Card[] = [seed];
   let H: Mat3 = H0;
 
   // ---------- 3. grow
-  const clash = (q: Q, ks: Card[]) => ks.some((c) => inside(c.q, ctr(q)) || inside(q, ctr(c.q)));
-  // share of q inside c, on a 6x6 grid of points across q
-  const cover = (q: Q, c: Q) => { let n = 0; for (let i = 0.5; i < 6; i++) for (let j = 0.5; j < 6; j++) { const u = i / 6, v = j / 6, x = (1 - v) * ((1 - u) * q[0][0] + u * q[1][0]) + v * ((1 - u) * q[3][0] + u * q[2][0]), y = (1 - v) * ((1 - u) * q[0][1] + u * q[1][1]) + v * ((1 - u) * q[3][1] + u * q[2][1]); if (inside(c, [x, y])) n++; } return n / 36; };
-  const overlaps = (q: Q, ks = cards) => ks.reduce((n, c) => n + cover(q, c.q), 0) > 0.2; // summed: an outline half over two cards
+  const clash = (q: Q, ks: Card[]) => ks.some((c) => inQuad(c.q, ...centre(q)) || inQuad(q, ...centre(c.q)));
+  const overlaps = (q: Q, ks = cards) => ks.reduce((n, c) => n + share(q, c.q, 6), 0) > 0.2; // summed: an outline half over two cards
   let ref = { a: CW, b: CH };
   // ---------- what this photo's cards teach (learn): how bright a card is, and the edge share of its weakest counted side, which
   // starts at ACC3, a prior that counts as 2 cards
   const M = { ring: -1, acc3: ACC3 };
   const learn = () => {
-    const cut = mid(cards.map((c) => c.score)) * 0.9, sure = cards.filter((c) => c.score >= cut), n = sure.length;
-    M.ring = mid(cards.map((c) => ring(c.q))) - 0.1;
+    const cut = median(cards.map((c) => c.score)) * 0.9, sure = cards.filter((c) => c.score >= cut), n = sure.length;
+    M.ring = median(cards.map((c) => ring(c.q))) - 0.1;
     // about halfway between what a card shows and what a chance outline shows (the share of the photo within a pixel of an edge)
-    const c0 = near.reduce((a, x) => a + x, 0) / near.length, third = mid(sure.map((c) => coverage(c.q).s.sort((x, y) => y - x)[2]));
+    const c0 = near.reduce((a, x) => a + x, 0) / near.length, third = median(sure.map((c) => coverage(c.q).s.sort((x, y) => y - x)[2]));
     M.acc3 = Math.min(0.6, Math.max(0.3, (2 * ACC3 + n * (c0 + 0.45 * (third - c0))) / (2 + n)));
   };
   // shape difference from ref (the found cards' median short and long side on the plane): the largest of the side errors
   // and the corner error (4 degrees = 0.08)
   const shapeDev = (q: Q) => {
-    const p = map(H, q), s = [0, 1, 2, 3].map((k) => side(p, k));
-    const u0 = (s[0] + s[2]) / 2, v0 = (s[1] + s[3]) / 2, a = Math.min(u0, v0), b = Math.max(u0, v0);
+    const p = mapAll(H, q), [a, b] = sizeOf(p);
     let ang = 0;
     for (let k = 0; k < 4; k++) { const o = p[k], u = p[(k + 3) % 4], v = p[(k + 1) % 4], x = [u[0] - o[0], u[1] - o[1]], y = [v[0] - o[0], v[1] - o[1]]; ang = Math.max(ang, Math.abs((Math.acos((x[0] * y[0] + x[1] * y[1]) / (Math.hypot(x[0], x[1]) * Math.hypot(y[0], y[1]))) * 180) / Math.PI - 90)); }
     return Math.max(Math.abs(a / ref.a - 1), Math.abs(b / ref.b - 1), ang / 50);
@@ -333,9 +328,9 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   // photo area and side ratio against the nearest found card's: early on the plane comes from the seed alone, so a half-card shape far off
   // (a card split in two, a strip of packaging, a deck's edge) can still map to card size on it
   const areaOk = (q: Q) => {
-    const c = ctr(q), far = (k: Card) => Math.hypot(ctr(k.q)[0] - c[0], ctr(k.q)[1] - c[1]), n = cards.reduce((m, k) => (far(k) < far(m) ? k : m)).q;
-    const asp = (x: Q) => { const u = (side(x, 0) + side(x, 2)) / 2, v = (side(x, 1) + side(x, 3)) / 2; return Math.min(u, v) / Math.max(u, v); };
-    const r = Math.abs(area(q)) / Math.abs(area(n));
+    const c = centre(q), far = (k: Card) => dist(centre(k.q), c), n = cards.reduce((m, k) => (far(k) < far(m) ? k : m)).q;
+    const asp = (x: Q) => { const [a, b] = sizeOf(x); return a / b; };
+    const r = area(q) / area(n);
     return r > 0.65 && r < 1.6 && Math.abs(asp(q) / asp(n) - 1) < 0.25;
   };
   const why = (q: Q, cv: { s: number[] }) => (shapeDev(q) > TOL ? 'size' : !areaOk(q) ? 'area' : !brightAsCards(q) ? 'dark' : !onEdges(cv.s) ? 'edges' : overlaps(q) ? 'overlap' : '');
@@ -358,24 +353,19 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   // weighted by its outline score squared, so a doubtful outline pulls the perspective less
   const refit = () => {
     const src: Pt[] = [], dst: Pt[] = [], w: number[] = [];
-    cards.forEach((c, i) => { const t = i === 0 ? PLANE : rect(ctr(map(H, c.q))); c.q.forEach((p, k) => { src.push(p); dst.push(t[k]); w.push(c.score ** 2); }); });
+    cards.forEach((c, i) => { const t = i === 0 ? PLANE : rect(centre(mapAll(H, c.q))); c.q.forEach((p, k) => { src.push(p); dst.push(t[k]); w.push(c.score ** 2); }); });
     H = fitH(src, dst, w) ?? H;
   };
   // a found card's median area on the flat photo (px)
-  const cardPx2 = (f: { back: Mat3 }) => { const u = [[0, 0], [100, 0], [100, 100], [0, 100]] as Q, B = fitH(map(f.back, u), u); return B ? mid(cards.map((c) => Math.abs(area(map(B, c.q))))) : 0; };
+  const cardPx2 = (f: { back: Mat3 }) => { const u = box(100, 100), B = fitH(mapAll(f.back, u), u); return B ? median(cards.map((c) => area(mapAll(B, c.q)))) : 0; };
   for (let it = 0; it < 40; it++) {
-    const med = (v: number[]) => [...v].sort((x, y) => x - y)[v.length >> 1];
-    const d = cards.map((c) => { const p = map(H, c.q), a = (side(p, 0) + side(p, 2)) / 2, b = (side(p, 1) + side(p, 3)) / 2; return [Math.min(a, b), Math.max(a, b)]; });
-    ref = { a: med(d.map((x) => x[0])), b: med(d.map((x) => x[1])) };
+    const d = cards.map((c) => sizeOf(mapAll(H, c.q)));
+    ref = { a: median(d.map((x) => x[0])), b: median(d.map((x) => x[1])) };
     learn();
-    // the flat photo: a card about SHIFT_SCALE times as wide as in the photo (400-1600 px); a degenerate perspective gives none
-    const P = map(H, [[0, 0], [W, 0], [W, Hh], [0, Hh]]);
-    const ext = Math.max(Math.max(...P.map((p) => p[0])) - Math.min(...P.map((p) => p[0])), Math.max(...P.map((p) => p[1])) - Math.min(...P.map((p) => p[1])));
-    const cardPx = med(cards.map((c) => Math.min(side(c.q, 0), side(c.q, 1))));
-    let flat: ReturnType<typeof planeWarp> = null;
-    try { if (isFinite(ext)) flat = planeWarp(img, H, Math.min(1600, Math.max(400, (SHIFT_SCALE * ext * cardPx) / CW))); } catch { flat = null; }
+    const cardPx = median(cards.map((c) => Math.min(side(c.q, 0), side(c.q, 1))));
+    const flat = planeWarp(img, H, cardPx);
     if (!flat) break;
-    const flatCands = outlines(flat, undefined, { cardArea: cardPx2(flat) }).map((q) => [...q]), cands = flatCands.map((q) => order(map(flat!.back, q)));
+    const flatCands = outlines(flat, undefined, { cardArea: cardPx2(flat) }), cands = flatCands.map((q) => order(mapAll(flat.back, q)));
     trace?.({ kind: 'shift', flat, cands, flatCands });
     const { ok, rejected } = passing(cands);
     const add: Card[] = [];
@@ -392,7 +382,5 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
     cards.push(c); loose.push(c.q);
   }
   trace?.({ kind: 'loose', added: loose });
-  const quads = merge(cards).map((c) => c.q.map(([x, y]): Pt => [x / k, y / k]));
-  trace?.({ kind: 'done', quads });
-  return quads;
+  return finish(cards);
 }

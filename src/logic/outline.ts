@@ -6,9 +6,9 @@
 // Quads: min-area rectangle of each blob with corners snapped to the hull, refined by fitting a line to each side.
 // Score per candidate: mostly white, typical size.
 // Consensus: best score first, skipping candidates that overlap one already taken.
-import { area, convexHull, minAreaRect, type Pt } from './geom.ts';
+import { area, centre, convexHull, dist, inQuad, minAreaRect, share, type Pt } from './geom.ts';
 import type { Img } from './photo.ts';
-import { select } from './select.ts';
+import { median, select } from './select.ts';
 const WORK = 1600; // longest side the masks are made at, px
 const ERODE = 2; // px
 
@@ -17,15 +17,6 @@ interface Cand {
   score: number;
   aspect: number;
 }
-
-const inPoly = (poly: readonly Pt[], x: number, y: number) => {
-  let c = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, yi] = poly[i], [xj, yj] = poly[j];
-    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
-  }
-  return c;
-};
 
 // Line through points (total least squares): point on line and unit direction.
 function fitLine(pts: Pt[]): { p: Pt; d: Pt } | null {
@@ -54,18 +45,18 @@ const distSeg = (p: Pt, a: Pt, b: Pt) => {
 // Refine a rectangle by fitting a line to the boundary points of each side (middle 70% only: corners are rounded).
 function lineQuad(rect: Pt[], edge: Pt[]): Pt[] | null {
   // each point's distance to the 4 sides, and its nearest side (computed once, not once per side)
-  const dist = new Float64Array(edge.length * 4), nearest = new Uint8Array(edge.length);
+  const away = new Float64Array(edge.length * 4), nearest = new Uint8Array(edge.length);
   edge.forEach((p, i) => {
     let m = 0;
-    for (let j = 0; j < 4; j++) { dist[i * 4 + j] = distSeg(p, rect[j], rect[(j + 1) % 4]); if (dist[i * 4 + j] < dist[i * 4 + m]) m = j; }
+    for (let j = 0; j < 4; j++) { away[i * 4 + j] = distSeg(p, rect[j], rect[(j + 1) % 4]); if (away[i * 4 + j] < away[i * 4 + m]) m = j; }
     nearest[i] = m;
   });
   const lines = rect.map((a, k) => {
     const b = rect[(k + 1) % 4];
-    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const len = dist(a, b);
     let pts = edge.filter((p, i) => {
       // only the outer boundary: symbol outlines inside the card are boundary pixels too
-      if (dist[i * 4 + k] > 3 || nearest[i] !== k) return false;
+      if (away[i * 4 + k] > 3 || nearest[i] !== k) return false;
       const t = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / (len * len);
       return t > 0.15 && t < 0.85;
     });
@@ -80,9 +71,9 @@ function lineQuad(rect: Pt[], edge: Pt[]): Pt[] | null {
   if (lines.some((l) => !l)) return null;
   const q = rect.map((_, k) => meet(lines[(k + 3) % 4]!, lines[k]!));
   if (q.some((p) => !p)) return null;
-  const side = Math.min(...rect.map((a, k) => Math.hypot(rect[(k + 1) % 4][0] - a[0], rect[(k + 1) % 4][1] - a[1])));
+  const side = Math.min(...rect.map((a, k) => dist(a, rect[(k + 1) % 4])));
   // a corner that moved far means a side fit went wrong: keep the rectangle
-  if (q.some((p, k) => Math.hypot(p![0] - rect[k][0], p![1] - rect[k][1]) > 0.15 * side)) return null;
+  if (q.some((p, k) => dist(p!, rect[k]) > 0.15 * side)) return null;
   return q as Pt[];
 }
 
@@ -206,10 +197,10 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
     for (const [y, [x0, x1]] of ext) { outer.push([x0, y]); if (x1 !== x0) outer.push([x1, y]); }
     const hull = convexHull(outer);
     const rect = minAreaRect(hull);
-    let quad = rect.corners.map((rc) => hull.reduce((m, p) => (Math.hypot(p[0] - rc[0], p[1] - rc[1]) < Math.hypot(m[0] - rc[0], m[1] - rc[1]) ? p : m)));
+    let quad = rect.corners.map((rc) => hull.reduce((m, p) => (dist(p, rc) < dist(m, rc) ? p : m)));
     quad = lineQuad(rect.corners, edge) ?? quad;
     const [a, b, c] = rect.corners;
-    const sides = [Math.hypot(b[0] - a[0], b[1] - a[1]), Math.hypot(c[0] - b[0], c[1] - b[1])];
+    const sides = [dist(a, b), dist(b, c)];
     if (sides[0] > sides[1]) quad = [...quad.slice(1), quad[0]];
     const hullArea = area(hull);
     return { quad, fill: hullArea / rect.area, aspect: Math.max(...sides) / Math.min(...sides), white: hullArea ? px.length / hullArea : 0 }; // no area: a 1 px line
@@ -218,15 +209,15 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
 
   // typical card area: median of the blobs that look like one card, over all masks
   const blobs = masks.map(([m, r]) => comps(m).map((px) => ({ px, s: shape(px), r })));
-  const sizes = blobs.flatMap((b) => b.filter((c) => !c.r && looksCard(c.s)).map((c) => c.px.length)).sort((a, b) => a - b);
-  const cardArea = found?.cardArea ? found.cardArea / (f * f) : sizes.length ? sizes[sizes.length >> 1] : 0;
+  const sizes = blobs.flatMap((b) => b.filter((c) => !c.r && looksCard(c.s)).map((c) => c.px.length));
+  const cardArea = found?.cardArea ? found.cardArea / (f * f) : sizes.length ? median(sizes) : 0;
   const cands: Cand[] = [];
   const add = (px: number[], s: ReturnType<typeof shape>, r = 0): Cand => {
     let size = px.length;
     if (r) { // an eroded blob: push each corner back out by r (along the diagonal from the centre)
-      const cx = s.quad.reduce((a, p) => a + p[0], 0) / 4, cy = s.quad.reduce((a, p) => a + p[1], 0) / 4;
+      const [cx, cy] = centre(s.quad);
       s = { ...s, quad: s.quad.map(([x, y]) => { const d = Math.hypot(x - cx, y - cy) || 1; return [x + ((x - cx) / d) * r * 1.41, y + ((y - cy) / d) * r * 1.41] as Pt; }) };
-      const per = s.quad.reduce((a, p, k) => a + Math.hypot(p[0] - s.quad[(k + 1) % 4][0], p[1] - s.quad[(k + 1) % 4][1]), 0);
+      const per = s.quad.reduce((a, p, k) => a + dist(p, s.quad[(k + 1) % 4]), 0);
       size += per * r;
     }
     // mostly white, typical size
@@ -238,19 +229,10 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
   // consensus: best first; skip a candidate whose area is 30%+ inside one already taken (or that contains one)
   cands.sort((a, b) => b.score - a.score);
   const taken: Cand[] = [];
-  const overlap = (a: Pt[], b: Pt[]) => {
-    let n = 0, hit = 0;
-    for (let u = 0.1; u < 1; u += 0.2) for (let v = 0.1; v < 1; v += 0.2) {
-      const x = (1 - v) * ((1 - u) * a[0][0] + u * a[1][0]) + v * ((1 - u) * a[3][0] + u * a[2][0]);
-      const y = (1 - v) * ((1 - u) * a[0][1] + u * a[1][1]) + v * ((1 - u) * a[3][1] + u * a[2][1]);
-      n++;
-      hit += +inPoly(b, x, y);
-    }
-    return hit / n;
-  };
+  const overlaps = (a: Pt[], b: Pt[]) => share(a, b, 5) > 0.3 || share(b, a, 5) > 0.3;
   if (at) {
-    const [px0, py0] = at.p, clash = (q: Pt[]) => at.known.some((k) => overlap(q, k) > 0.3 || overlap(k, q) > 0.3);
-    const hit = cands.find((c) => c.score >= 0.05 && inPoly(c.quad, px0, py0) && !clash(c.quad));
+    const [px0, py0] = at.p, clash = (q: Pt[]) => at.known.some((k) => overlaps(q, k));
+    const hit = cands.find((c) => c.score >= 0.05 && inQuad(c.quad, px0, py0) && !clash(c.quad));
     if (hit) return [hit.quad];
     // fallback: grow from the click over pixels at least 0.75x the brightest min(R,G,B) near it (card white, so a
     // click on a symbol still starts on paper), capped at 3 typical cards
@@ -272,7 +254,7 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
   }
   for (const c of cands) {
     if (c.score < 0.3) break;
-    if (!taken.some((t) => overlap(c.quad, t.quad) > 0.3 || overlap(t.quad, c.quad) > 0.3)) taken.push(c);
+    if (!taken.some((t) => overlaps(c.quad, t.quad))) taken.push(c);
   }
   return taken.map((c) => c.quad);
 }

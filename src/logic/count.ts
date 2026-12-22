@@ -1,5 +1,6 @@
 // Symbol count helpers on one straightened card's ink mask (CW x CH, 1 = ink). Symbols stack along the card's long
 // axis (y).
+import { pieces } from './geom.ts';
 import { CH, CW } from './photo.ts';
 
 // Independent count checks (FBL with the fit-only count from features): each reads a different signal, so a damaged
@@ -7,24 +8,8 @@ import { CH, CW } from './photo.ts';
 const clamp3 = (n: number) => Math.max(1, Math.min(3, n));
 // blobs: 8-connected ink pieces of 60+ px; pieces overlapping along y by more than half the shorter are one symbol
 export function countBlobs(ink: Uint8Array): number {
-  const seen = new Uint8Array(CW * CH), spans: [number, number][] = [];
-  for (let s = 0; s < CW * CH; s++) {
-    if (!ink[s] || seen[s]) continue;
-    let n = 0, y0 = CH, y1 = 0;
-    const st = [s];
-    seen[s] = 1;
-    while (st.length) {
-      const p = st.pop()!, x = p % CW, y = (p - x) / CW;
-      n++; y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const q = p + dy * CW + dx;
-        if (x + dx >= 0 && x + dx < CW && q >= 0 && q < CW * CH && ink[q] && !seen[q]) { seen[q] = 1; st.push(q); }
-      }
-    }
-    if (n >= 60) spans.push([y0, y1]);
-  }
-  spans.sort((a, b) => a[0] - b[0]);
-  const merged: [number, number][] = [];
+  const spans = pieces(ink, CW, CH).filter((p) => p.px.length >= 60).map((p) => [p.y0, p.y1]).sort((a, b) => a[0] - b[0]);
+  const merged: number[][] = [];
   for (const s of spans) {
     const m = merged[merged.length - 1];
     if (m && Math.min(m[1], s[1]) - Math.max(m[0], s[0]) > 0.5 * Math.min(m[1] - m[0], s[1] - s[0])) m[1] = Math.max(m[1], s[1]);

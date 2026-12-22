@@ -1,9 +1,10 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ATTR_NAMES, matches, parse, update } from '../logic/filter.ts';
+import { attrOf, matches, parse, update } from '../logic/filter.ts';
 import { decodeCards, encodeCards } from '../logic/link.ts';
 import { ATTRS, cardId, DECK, describe, findSets, VALUES, type Card } from '../logic/set.ts';
 import { Icon, SetCard } from './CardSvg.tsx';
+import { reducedMotion, useMedia } from './media.ts';
 import PhotoPicker, { type Shot } from './PhotoPicker.tsx';
 import { FilterRows, MergedIcon } from './Selection.tsx';
 import { SetsView } from './SetsView.tsx';
@@ -16,13 +17,10 @@ const TABS: { id: Tab; label: string; areas: string[] }[] = [
   { id: 'sets', label: 'Sets', areas: ['sets'] },
 ];
 
-// Picker order: shape, number (rows), colour, shading (columns). The filter rows list colour, number, shape,
-// shading: roughly the order the attributes are noticed.
+// Picker order: shape, number (rows), colour, shading (columns).
 const ORDER = [1, 0, 3, 2];
-const FILTER_ORDER = [3, 0, 1, 2];
 const ALL3 = [0, 1, 2];
 const sortKey = (id: number) => ORDER.reduce((k, a) => k * 3 + DECK[id][a], 0);
-const narrowQuery = '(max-width: 600px)';
 const GridCard = memo(SetCard); // 81 of them: skip re-rendering on hover and drag steps
 // The picked cards survive a reload (phones drop background tabs); the photo does not.
 const TABLE_KEY = 'set-table';
@@ -50,7 +48,6 @@ const SHARED = (() => {
   if (m?.[1]) history.replaceState(null, '', location.pathname + location.search); // an empty link keeps the stored table
   return ids;
 })();
-const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 // A button that goes away or turns disabled: focus what now sits in its place in the same group.
 const refocus = (el: HTMLElement) => {
   const g = el.parentElement, k = g ? [...g.children].indexOf(el) : -1;
@@ -101,13 +98,7 @@ export default function Solver({ letters }: { letters: boolean }) {
   const redoBtn = useRef<HTMLButtonElement>(null);
   const [query, setQuery] = useState('');
   // Small widths: three cards per row, rows split by the first three attributes.
-  const [narrow, setNarrow] = useState(() => matchMedia(narrowQuery).matches);
-  useEffect(() => {
-    const m = matchMedia(narrowQuery);
-    const on = () => setNarrow(m.matches);
-    m.addEventListener('change', on);
-    return () => m.removeEventListener('change', on);
-  }, []);
+  const narrow = useMedia('(max-width: 600px)');
 
   const ids = useMemo(() => [...picked].sort((a, b) => a - b), [picked]);
   const sets = useMemo(() => findSets(ids.map((id) => DECK[id])), [ids]);
@@ -135,23 +126,20 @@ export default function Solver({ letters }: { letters: boolean }) {
   const undo = () => {
     if (!past.length) return;
     setFuture((f) => [{ picked, shot }, ...f]);
-    paint.current = null; setFrozen(null); // a drag still held: its end would put the undone picks back
-    setEpoch((n) => n + 1);
-    setPickedRaw(past[past.length - 1].picked);
-    setShot(past[past.length - 1].shot);
     setPast(past.slice(0, -1));
-    setHover(null);
-    setPin(null);
-    setToast(null);
+    restore(past[past.length - 1]);
   };
   const redo = () => {
     if (!future.length) return;
     setPast((p) => capped([...p, { picked, shot }]));
+    setFuture(future.slice(1));
+    restore(future[0]);
+  };
+  const restore = (s: Snap) => {
     paint.current = null; setFrozen(null); // a drag still held: its end would put the undone picks back
     setEpoch((n) => n + 1);
-    setPickedRaw(future[0].picked);
-    setShot(future[0].shot);
-    setFuture(future.slice(1));
+    setPickedRaw(s.picked);
+    setShot(s.shot);
     setHover(null);
     setPin(null);
     setToast(null);
@@ -243,27 +231,26 @@ export default function Solver({ letters }: { letters: boolean }) {
   // Search and filter rows share one source: the query text is parsed into the rows (see logic/filter.ts).
   const parsed = parse(query);
   const pickCards = ids.map((id) => DECK[id]);
-  const matching = query.trim() ? DECK.filter((c) => matches(c, parsed, false, pickCards)) : [];
+  const matching = query.trim() ? DECK.filter((c) => matches(c, parsed, pickCards)) : [];
   const words = parsed.loose.filter((l) => !l.neg).flatMap((l) => l.alts);
   const matched = ATTRS.map((attr) => VALUES[attr].map((n) => words.find((w) => n.startsWith(w)) ?? null));
   const hints: string[] = [];
   // Typing mistakes that would otherwise just show no card, or be ignored.
   const toks = query.toLowerCase().split(/\s+/).filter(Boolean);
   const rels = toks.map((t) => /^(same|diff):(.*)$/.exec(t)).filter((m) => m !== null);
-  const relAttr = (w: string) => ATTR_NAMES.indexOf(w === 'colour' ? 'color' : w);
   if (rels.length && !ids.length) hints.push('same: and diff: need picked cards. Pick some first.');
-  for (const m of rels) if (m[2] && relAttr(m[2]) < 0) hints.push(`"${m[2]}" is not an attribute: use number, shape, shading or color`);
+  for (const m of rels) if (m[2] && attrOf(m[2]) < 0) hints.push(`"${m[2]}" is not an attribute: use number, shape, shading or color`);
   const cardWords = ['1', '2', '3', ...ATTRS.flatMap((a) => VALUES[a].flatMap((n) => [n, `${n}s`]))];
   for (const l of parsed.loose)
     if (!/^(same|diff):/.test(l.raw) && !l.alts.some((w) => cardWords.some((n) => n.startsWith(w)))) hints.push(`"${l.raw}" matches no card`);
   const implied = ATTRS.map((_, a) => (matching.length && matching.every((c) => c[a] === matching[0][a]) ? matching[0][a] : null));
   const shown = DECK.map((_, id) => id)
-    .filter((id) => matches(DECK[id], parsed, false, pickCards)) // grid layout; picked cards show as empty slots
+    .filter((id) => matches(DECK[id], parsed, pickCards)) // grid layout; picked cards show as empty slots
     .sort((a, b) => sortKey(a) - sortKey(b));
 
   // the card count is on "Your cards (N)"
   const status =
-    ids.length < 3 ? <small>Pick at least 3 cards</small> : sets.length ? <span className="ok">{`${sets.length} ${sets.length === 1 ? 'set' : 'sets'}`}</span> : <span className="error">No set</span>;
+    ids.length < 3 ? 'Pick at least 3 cards' : sets.length ? `${sets.length} ${sets.length === 1 ? 'set' : 'sets'}` : 'No set';
 
   const cardBtn = (id: number, brk = false) => (
     <button
@@ -289,6 +276,8 @@ export default function Solver({ letters }: { letters: boolean }) {
     </button>
   );
 
+  // how many combinations the present values of these attributes make
+  const combos = (attrs: number[], present: number[][]) => attrs.reduce((n, a) => n * present[a].length, 1);
   // Grid with icon headers: rows by `rowAttrs`, columns by `colAttrs`, `fixed` pins single-value attributes.
   const headGrid = (rowAttrs: number[], colAttrs: number[], fixed: [number, number][], label: string, present: number[][] = [ALL3, ALL3, ALL3, ALL3]) => {
     // index k -> values, mixed radix over each attribute's present values (last attribute fastest)
@@ -301,7 +290,6 @@ export default function Solver({ letters }: { letters: boolean }) {
       }
       return out;
     };
-    const count = (attrs: number[]) => attrs.reduce((n, a) => n * present[a].length, 1);
     const names = (attrs: number[], vals: number[]) => attrs.map((a, i) => VALUES[ATTRS[a]][vals[i]]).join(' ');
     const idAt = (r: number, j: number) => {
       const c = [0, 0, 0, 0];
@@ -311,8 +299,8 @@ export default function Solver({ letters }: { letters: boolean }) {
       return cardId(c as unknown as Card);
     };
     // Only rows and columns that still hold a shown card stay; the column tracks keep their size.
-    const allCols = Array.from({ length: count(colAttrs) }, (_, j) => j);
-    const rowsLeft = Array.from({ length: count(rowAttrs) }, (_, r) => r).filter((r) => allCols.some((j) => shown.includes(idAt(r, j))));
+    const allCols = Array.from({ length: combos(colAttrs, present) }, (_, j) => j);
+    const rowsLeft = Array.from({ length: combos(rowAttrs, present) }, (_, r) => r).filter((r) => allCols.some((j) => shown.includes(idAt(r, j))));
     const colsLeft = allCols.filter((j) => rowsLeft.some((r) => shown.includes(idAt(r, j))));
     if (!rowsLeft.length) return <p className="hint">No card matches.</p>;
     // column headers only when they tell apart more than one row and more than one column;
@@ -352,7 +340,7 @@ export default function Solver({ letters }: { letters: boolean }) {
     if (!filtered) return headGrid(ORDER.slice(0, narrow ? 3 : 2), ORDER.slice(narrow ? 3 : 2), [], 'All cards');
     const present = ATTRS.map((_, a) => ALL3.filter((v) => shown.some((id) => DECK[id][a] === v)));
     // not a full product of the present values (OR across attributes in the search): packed cards, no headers
-    if (shown.length !== present.reduce((m, p) => m * p.length, 1))
+    if (shown.length !== combos(ORDER, present))
       return (
         <div className="picker paint" style={{ gridTemplateColumns: `repeat(${narrow ? 3 : 9}, var(--pick, minmax(0, 1fr)))` }} role="group" aria-label="Matching cards" {...paintHandlers}>
           {shown.map((id) => (hidden.has(id) ? <span key={id} className="slot" /> : cardBtn(id)))}
@@ -360,7 +348,7 @@ export default function Solver({ letters }: { letters: boolean }) {
       );
     // each attribute keeps only its present values; columns = the longest tail of the order fitting in `lim`
     const lim = narrow ? 3 : 9;
-    const n = (as: number[]) => as.reduce((m, x) => m * present[x].length, 1);
+    const n = (attrs: number[]) => combos(attrs, present);
     const free = ORDER.filter((a) => present[a].length > 1);
     let k = free.length;
     while (k > 0 && n(free.slice(k - 1)) <= lim) k--;
@@ -384,24 +372,21 @@ export default function Solver({ letters }: { letters: boolean }) {
   const [tab, setTab] = useState<Tab>('add');
   const [input, setInput] = useState<'photo' | 'hand'>('photo'); // which way to add cards fills the wide column
   const off = (area: string) => (TABS.find((t) => t.id === tab)?.areas.includes(area) ? '' : ' off');
-  // the tab (and in B the input) that shows the photo
-  const toPhoto = useRef(() => {});
-  toPhoto.current = () => {
+  // the tab and the input that show the photo
+  const toPhoto = () => {
     setTab('add');
     setInput('photo');
   };
   useEffect(() => {
-    const onExample = () => toPhoto.current(); // the tour starts on the photo
-    addEventListener('set-example', onExample);
     // a tour step: show the tab and input that hold its target (the picker and the photo share the wide column)
     const onStep = (e: Event) => {
       const t = (e as CustomEvent<string>).detail;
-      if (t === 'photo') toPhoto.current();
+      if (t === 'photo') toPhoto();
       else if (t === 'picker') { setTab('add'); setInput('hand'); }
       else if (t === 'tray') setTab('mine');
     };
     addEventListener('set-tour-step', onStep);
-    return () => { removeEventListener('set-example', onExample); removeEventListener('set-tour-step', onStep); };
+    return () => removeEventListener('set-tour-step', onStep);
   }, []);
   const shareBtn = (
     <button type="button" className="icon-toggle" onClick={share} aria-label="Copy a link to these cards" title="Copy a link to these cards">
@@ -410,7 +395,7 @@ export default function Solver({ letters }: { letters: boolean }) {
   );
   // Clear your cards: in the top-right corner of Your cards; the photo stays (its own trash is on the photo)
   const clearBtn = (
-    <div className="iconbar mine-tools">
+    <div className="iconbar">
       <button type="button" onClick={(e) => { refocus(e.currentTarget); clearCards(); }} disabled={!ids.length} aria-label="Clear your cards" title="Clear your cards">
         <Icon name="trash" />
       </button>
@@ -418,25 +403,29 @@ export default function Solver({ letters }: { letters: boolean }) {
   );
   // Your cards: a section of its own, above the sets
   const mine = (
-    <div className="your-cards" data-tour="tray">
+    <div className="your-cards" data-tour={ids.length ? 'tray' : undefined}>
       <div className="mine-head">
         <h3>Your cards ({ids.length})</h3>
         {clearBtn}
       </div>
-      <div className="tray">
-        {ids.map((id) => (
-          <button key={id} type="button" className={`pick${lit.includes(id) ? ' hl' : ''}`} aria-label={`Remove ${describe(DECK[id])}`} title="Tap to remove" onClick={(e) => { refocus(e.currentTarget); toggle(id); }}>
-            <SetCard card={DECK[id]} letters={letters} />
-          </button>
-        ))}
-      </div>
+      {ids.length ? (
+        <div className="tray">
+          {ids.map((id) => (
+            <button key={id} type="button" className={`pick${lit.includes(id) ? ' hl' : ''}`} aria-label={`Remove ${describe(DECK[id])}`} title="Tap to remove" onClick={(e) => { refocus(e.currentTarget); toggle(id); }}>
+              <SetCard card={DECK[id]} letters={letters} />
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="hint">No cards yet: add a photo or pick them by hand.</p>
+      )}
     </div>
   );
   // the card picker: shares the wide column with the photo
   const handEl = (
   <section className={`box a-hand${off('hand')}${input !== 'hand' ? ' off-input' : ''}`} data-tour="picker" aria-label="Card picker">
-    <div className="tool filter-tool">
-      <FilterRows order={FILTER_ORDER} rows={parsed.rows} implied={implied} matched={matched} onChange={(rows) => setQuery(update(query, rows))} />
+    <div className="filter-tool">
+      <FilterRows rows={parsed.rows} implied={implied} matched={matched} onChange={(rows) => setQuery(update(query, rows))} />
       <div className="search-row">
         <label className="search">
           Search
@@ -468,16 +457,13 @@ export default function Solver({ letters }: { letters: boolean }) {
     </div>
   );
   return (
-    <>
     <div className="solver" data-tab={tab}>
       {/* the answer for screen readers; on screen it is the Sets (N) heading; quiet while dragging: every card crossed would be announced */}
       <span className="sr-only" role="status" aria-live={frozen ? 'off' : 'polite'}>{status}</span>
-      {(
-        <div className={`segmented input-tabs${off('input')}`} role="group" aria-label="Add cards with">
-          <button type="button" aria-pressed={input === 'photo'} className={input === 'photo' ? 'hand' : undefined} onClick={() => setInput('photo')}>Add a photo</button>
-          <button type="button" aria-pressed={input === 'hand'} className={input === 'hand' ? 'hand' : undefined} onClick={() => setInput('hand')}>Pick by hand</button>
-        </div>
-      )}
+      <div className={`segmented input-tabs${off('input')}`} role="group" aria-label="Add cards with">
+        <button type="button" aria-pressed={input === 'photo'} className={input === 'photo' ? 'hand' : undefined} onClick={() => setInput('photo')}>Add a photo</button>
+        <button type="button" aria-pressed={input === 'hand'} className={input === 'hand' ? 'hand' : undefined} onClick={() => setInput('hand')}>Pick by hand</button>
+      </div>
       <section className={`box a-photo${off('photo')}${input !== 'photo' ? ' off-input' : ''}`} aria-label="Photo">
         <PhotoPicker
           shot={shot}
@@ -489,23 +475,17 @@ export default function Solver({ letters }: { letters: boolean }) {
             commit(next, picked, s);
             if (replaced) setToast({ text: `Photo replaced your ${picked.size} card${picked.size > 1 ? 's' : ''}.`, undo: true });
           }}
-          onRemove={(from, s) => {
-            const next = new Set(picked);
-            if (from !== null) next.delete(from);
-            commit(next, picked, s);
-          }}
           onToast={(text, undo) => setToast({ text, undo })}
-          onShot={(s) => commit(picked, picked, s)}
-          onFix={(from, to, s) => {
+          onEdit={(from, to, s) => {
             const next = new Set(picked);
             if (from !== null) next.delete(from);
-            next.add(to);
+            if (to !== null) next.add(to);
             commit(next, picked, s);
           }}
           tools={tools}
           lit={lit}
           trash={
-            <div className="iconbar photo-trash">
+            <div className="iconbar">
               <button type="button" onClick={clearPhoto} aria-label="Remove your photo" title="Remove your photo">
                 <Icon name="trash" />
               </button>
@@ -514,7 +494,6 @@ export default function Solver({ letters }: { letters: boolean }) {
           onOpen={() => setPin(null)}
           count={ids.length}
           picked={picked}
-          tray={null}
         />
       </section>
 
@@ -522,19 +501,9 @@ export default function Solver({ letters }: { letters: boolean }) {
 
       {/* Your cards and the sets: one side column on wide screens (display: contents on phones) */}
       <div className="side">
-      {(
-        <section className={`box a-mine${off('mine')}`} aria-label="Your cards">
-          {ids.length > 0 ? mine : (
-            <div className="your-cards">
-              <div className="mine-head">
-                <h3>Your cards (0)</h3>
-                {clearBtn}
-              </div>
-              <p className="hint">No cards yet: add a photo or pick them by hand.</p>
-            </div>
-          )}
-        </section>
-      )}
+      <section className={`box a-mine${off('mine')}`} aria-label="Your cards">
+        {mine}
+      </section>
       {/* after the picker in the DOM: Tab goes photo, picker, sets, as the columns read at 1200 px */}
       {sets.length > 0 ? (
         <section className={`box a-sets${off('sets')}`} aria-label="Sets">
@@ -548,7 +517,7 @@ export default function Solver({ letters }: { letters: boolean }) {
             onShow={(cards) => {
               setPin(cards);
               // the tab with the photo, or with none the one with Your cards
-              if (shot) toPhoto.current();
+              if (shot) toPhoto();
               else setTab('mine');
               // to the photo, or with none to Your cards; focus goes there too (the Sets list is now hidden)
               requestAnimationFrame(() => {
@@ -556,7 +525,7 @@ export default function Solver({ letters }: { letters: boolean }) {
                 if (!el) return;
                 el.tabIndex = -1;
                 el.focus({ preventScroll: true });
-                el.scrollIntoView({ block: 'start', behavior: reduced() ? 'auto' : 'smooth' });
+                el.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
               });
             }}
           />
@@ -616,6 +585,5 @@ export default function Solver({ letters }: { letters: boolean }) {
         document.body,
       )}
     </div>
-    </>
   );
 }

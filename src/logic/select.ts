@@ -25,3 +25,4 @@ export function select(a: ArrayLike<number>, k: number): number {
   }
   return t[k];
 }
+export const median = (a: ArrayLike<number>) => select(a, a.length >> 1); // the upper middle of an even count

@@ -1,5 +1,5 @@
 import type { SVGProps } from 'react';
-import { describe, type Card } from '../logic/set.ts';
+import { describe, VALUES, type Card } from '../logic/set.ts';
 
 // Static art lives in src/assets/*.svg. Each file becomes a <symbol> (id "set-<file name>") and its own <defs> are
 // hoisted, so every id exists exactly once on the page (rendered by SharedDefs in App, never inside a card's <svg>).
@@ -16,9 +16,9 @@ const SYMBOLS = Object.entries(FILES)
   })
   .join('');
 
-// A button icon from src/assets/icon-<name>.svg; stroke and size come from the surrounding CSS or the props
+// A button icon from src/assets/icon-<name>.svg: drawn in the text colour; its size comes from the surrounding CSS or the props
 export const Icon = ({ name, ...p }: { name: string } & SVGProps<SVGSVGElement>) => (
-  <svg viewBox="0 0 24 24" aria-hidden="true" {...p}>
+  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" {...p}>
     <use href={`#set-icon-${name}`} />
   </svg>
 );
@@ -33,7 +33,6 @@ export function SharedDefs() {
 
 export const INK = ['#d6293e', '#12935a', '#6f3fd1'] as const; // red, green, purple
 const STRIPE = ['url(#set-stripe-red)', 'url(#set-stripe-green)', 'url(#set-stripe-purple)'] as const;
-const SHAPE = ['diamond', 'oval', 'squiggle'] as const;
 const LETTER = ['R', 'G', 'P'] as const;
 const ROWS = [[75], [52.5, 97.5], [30, 75, 120]] as const; // vertical centres of each shape, by count (75 x 37.5 shapes, 7.5 apart)
 
@@ -45,7 +44,7 @@ export function SetCard({ card, letters = false, width = 100 }: { card: Card; le
     <svg className="set-card" viewBox="0 0 100 150" width={width} height={width * 1.5} role="img" aria-label={describe(card)}>
       <rect x="1" y="1" width="98" height="148" rx="9" fill="#f7f6f1" stroke="#9a9ab0" />
       {ROWS[count].map((cy) => (
-        <use key={cy} href={`#set-shape-${SHAPE[shape]}`} x="12.5" y={cy - 18.75} width="75" height="37.5" fill={fill} stroke={INK[colour]} strokeWidth="3" />
+        <use key={cy} href={`#set-shape-${VALUES.shape[shape]}`} x="12.5" y={cy - 18.75} width="75" height="37.5" fill={fill} stroke={INK[colour]} strokeWidth="3" />
       ))}
       {letters && (
         <g fontSize="13" fontWeight="700" fill={INK[colour]} fontFamily="system-ui, sans-serif">

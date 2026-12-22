@@ -1,6 +1,6 @@
 // Find SET cards in a photo and read each one. Pure: works on ImageData-shaped pixels, no DOM.
 import { cardId, type Card, type V } from './set.ts';
-import { homography, type Pt } from './geom.ts';
+import { box, homography, pieces, solve, type Pt } from './geom.ts';
 import { outlines } from './outline.ts';
 import { findCards } from './grow.ts';
 import { normalise } from './shapes.ts';
@@ -8,7 +8,7 @@ import { shapeNearest } from './shape.ts';
 import { hasInterior, OPEN, shadeOf, SOLID, tone } from './shading.ts';
 import { countBlobs, countLayout } from './count.ts';
 import { colourE } from './colour.ts';
-import { select } from './select.ts';
+import { median, select } from './select.ts';
 
 export interface Img {
   width: number;
@@ -21,7 +21,7 @@ export const CH = 150;
 
 // The card inside `quad`, warped to CW x CH (bilinear).
 export function warp(img: Img, quad: readonly Pt[]): Img {
-  const H = homography([[0, 0], [CW, 0], [CW, CH], [0, CH]], quad);
+  const H = homography(box(CW, CH), quad);
   const data = new Uint8ClampedArray(CW * CH * 4), src = img.data, W = img.width;
   for (let y = 0; y < CH; y++) {
     for (let x = 0; x < CW; x++) {
@@ -45,21 +45,16 @@ export interface Features {
   count: number; // shapes found (vertical bands of ink)
   shape: [number, number, number]; // share of symbols read as each shape by shapeNearest (shape.ts): diamond, oval, squiggle
   shading: [number, number, number]; // share of symbols read as each shading by shadeOf (shading.ts): solid, striped, open
-  tones?: { tint: number; level: number }[]; // per symbol with a readable inside: its tone (shading.ts)
-  ink?: Uint8Array; // the cleaned ink mask the count reads (CW x CH, 1 = ink)
-  masks?: Uint8Array[]; // per symbol: the filled mask shapeNearest reads (TW x TH, normalised)
-  inks?: Float32Array; // the ink pixels colourE reads: r, g, b over the card white, darkness; 4 per pixel
+  tones: { tint: number; level: number }[]; // per symbol with a readable inside: its tone (shading.ts)
   colour: [number, number, number]; // score per colour by colourE (colour.ts): red, green, purple
-  checks?: number[]; // independent counts (fit alone, blobs, layout fit on the crop): any disagreeing lowers the number confidence
+  checks: number[]; // independent counts (fit alone, blobs, layout fit on the crop): any disagreeing lowers the number confidence
   cost: number; // how badly the layout fit explains the ink, in entries (0 = perfectly)
 }
-
-const median = (a: ArrayLike<number>) => select(a, a.length >> 1);
 
 // Layout model: n symbols each h long along the layout axis, gaps of g, centred on the card shifted by d.
 // axis 0: stacked down the card (fit to rows); axis 1: side by side (fit to columns). Whole card units.
 // cost: how badly the fit explains the profile, in entries (see fitLayout).
-export interface Fit { axis: 0 | 1; n: number; h: number; g: number; d: number; cost: number }
+interface Fit { axis: 0 | 1; n: number; h: number; g: number; d: number; cost: number }
 const AXES = [{ lo: 12, hi: CH - 12, mid: CH / 2 }, { lo: 10, hi: CW - 10, mid: CW / 2 }];
 const bands = ({ axis, n, h, g, d }: Pick<Fit, 'axis' | 'n' | 'h' | 'g' | 'd'>) =>
   Array.from({ length: n }, (_, i) => { const c = AXES[axis].mid + d + (i - (n - 1) / 2) * (h + g); return [Math.round(c - h / 2), Math.round(c + h / 2)]; });
@@ -74,7 +69,7 @@ const GAP = 3; // cost per entry a gap is narrower than 3: splitting needs some 
 // axis (see holes). For each axis and count the
 // fit starts from the extent of the symbol entries (and from the runs of symbol entries when there are n runs) and
 // moves h, g, d one unit at a time while the cost drops: a few dozen evaluations, no bounds on the values.
-export function fitLayout(span: number[][]): Fit | null {
+function fitLayout(span: number[][]): Fit | null {
   const fits: Fit[] = [];
   // Across the layout axis the symbols form one solid block: the empty entries between the first and last symbol
   // entry of the other axis count against this axis (three stacked symbols are not one tall upright one).
@@ -137,35 +132,18 @@ export function fitLayout(span: number[][]): Fit | null {
   return fits.reduce((a, b) => (b.cost < a.cost ? b : a));
 }
 
-// one symbol's interior: darkness (1 = card white, 0 = black) of each pixel 4 px inside the outline, NaN elsewhere;
-// w x h box, row-major; `ink` = median darkness of the symbol's outline ink
-// Least squares from the normal equations: AtA (n x n) and Atb accumulated by the caller. Gaussian elimination
-// with partial pivoting; a singular column gets 0.
-function solve(AtA: number[][], Atb: number[]): number[] {
-  const n = Atb.length, M = AtA.map((r, i) => [...r, Atb[i]]);
-  for (let i = 0; i < n; i++) {
-    let p = i;
-    for (let k = i + 1; k < n; k++) if (Math.abs(M[k][i]) > Math.abs(M[p][i])) p = k;
-    [M[i], M[p]] = [M[p], M[i]];
-    if (Math.abs(M[i][i]) < 1e-9) continue;
-    for (let k = 0; k < n; k++) if (k !== i) { const f = M[k][i] / M[i][i]; for (let j = i; j <= n; j++) M[k][j] -= f * M[i][j]; }
-  }
-  return M.map((r, i) => (Math.abs(r[i]) < 1e-9 ? 0 : r[n] / r[i]));
-}
+// Least squares from the normal equations: AtA (n x n) and Atb accumulated by the caller; a singular column gets 0.
+const lsq = (AtA: number[][], Atb: number[]) => solve(AtA.map((r, i) => [...r, Atb[i]]), 1e-9).map((v) => v ?? 0);
 
-// The card's brightness: a light direction (linear), plus one round spot of light or shade (centre, size and
-// strength fitted).
-
-// Fitted shapes on top of the smooth terms. Coordinates: u across, v down, in card widths (v scaled 1.5 so a
-// spot is round on the card), centre 0. spot: a Gaussian at (cx, cy), radius exp(ls), with a linear strength (in the
-// coefficients).
-type Part = { cx: number; cy: number; ls: number };
+// The card's brightness: a light direction (linear, the smooth terms) plus one round spot of light or shade: a Gaussian
+// at (cx, cy), radius exp(ls), with a linear strength (in the coefficients). Coordinates: u across, v down, in card
+// widths (v scaled 1.5 so the spot is round on the card), centre 0.
+type Spot = { cx: number; cy: number; ls: number };
 const UV = (x: number, y: number) => [x / CW - 0.5, (y / CH - 0.5) * 1.5];
-// value of a part at (u, v) and its derivatives by the part's 3 parameters (into `out`)
-// The part's constants (exp, cos, sin of its parameters) are computed once per part, not per pixel.
-type PartFn = { value: (u: number, v: number) => number; grad: (u: number, v: number, out: Float64Array) => number };
-function partFn(p: Part): PartFn {
-  const r2 = Math.exp(2 * p.ls), r22 = 2 * r2, cx = p.cx, cy = p.cy;
+// the spot's value at (u, v), and with its derivatives by its 3 parameters (into `out`)
+type SpotFn = { value: (u: number, v: number) => number; grad: (u: number, v: number, out: Float64Array) => number };
+function spotFn(p: Spot): SpotFn {
+  const r2 = Math.exp(2 * p.ls), r22 = 2 * r2, cx = p.cx, cy = p.cy; // once per spot, not per pixel
   return {
     value: (u, v) => { const du = u - cx, dv = v - cy; return Math.exp(-(du * du + dv * dv) / r22); },
     grad: (u, v, out) => {
@@ -176,21 +154,20 @@ function partFn(p: Part): PartFn {
   };
 }
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-const setPart = (p: Part, q: number[]): Part => ({ cx: clamp(p.cx + q[0], -1, 1), cy: clamp(p.cy + q[1], -1.5, 1.5), ls: clamp(p.ls + q[2], Math.log(0.05), Math.log(1.5)) });
+const moved = (p: Spot, q: number[]): Spot => ({ cx: clamp(p.cx + q[0], -1, 1), cy: clamp(p.cy + q[1], -1.5, 1.5), ls: clamp(p.ls + q[2], Math.log(0.05), Math.log(1.5)) });
 
 const smooth = (x: number, y: number) => [1, x / CW - 0.5, y / CH - 0.5];
 
 type Pt3 = { b: number; t: number[]; uv: number[] };
-// the model at one point: smooth terms then each part's value, times the coefficients
-function at(p: Pt3, c: number[], parts: PartFn[]): number {
+// the model at one point: smooth terms then the spot's value, times the coefficients
+function at(p: Pt3, c: number[], spot?: SpotFn): number {
   let m = 0;
   for (let q = 0; q < p.t.length; q++) m += p.t[q] * c[q];
-  for (let q = 0; q < parts.length; q++) m += c[p.t.length + q] * parts[q].value(p.uv[0], p.uv[1]);
-  return m;
+  return spot ? m + c[p.t.length] * spot.value(p.uv[0], p.uv[1]) : m;
 }
 
 // Starting guess for the spot from the residual of the smooth fit: at the centre of the residual's stronger sign, radius 0.3.
-function guess(pts: Pt3[], res: number[]): Part {
+function guess(pts: Pt3[], res: number[]): Spot {
   const cen = (neg: boolean) => {
     let x = 0, y = 0, w = 0;
     res.forEach((r, i) => { if (r < 0 === neg) { const a = Math.abs(r); x += pts[i].uv[0] * a; y += pts[i].uv[1] * a; w += a; } });
@@ -201,99 +178,76 @@ function guess(pts: Pt3[], res: number[]): Part {
   return { cx: c[0], cy: c[1], ls: Math.log(0.3) };
 }
 
-// Linear least squares for the smooth terms and the parts' strengths, the parts' shapes fixed.
-function linFit(pts: Pt3[], parts: Part[]): number[] | null {
-  if (pts.length < 20) return null;
-  const n = pts[0].t.length + parts.length, AtA = Array.from({ length: n }, () => Array.from({ length: n }, () => 0)), Atb = Array.from({ length: n }, () => 0);
-  const fns = parts.map(partFn);
+// Linear least squares for the smooth terms and the spot's strength, the spot's shape fixed.
+function linFit(pts: Pt3[], spot: Spot): number[] {
+  const n = pts[0].t.length + 1, AtA = Array.from({ length: n }, () => Array.from({ length: n }, () => 0)), Atb = Array.from({ length: n }, () => 0);
+  const f = spotFn(spot);
   for (const p of pts) {
-    const r = [...p.t, ...fns.map((f) => f.value(p.uv[0], p.uv[1]))];
+    const r = [...p.t, f.value(p.uv[0], p.uv[1])];
     for (let i = 0; i < n; i++) { Atb[i] += r[i] * p.b; for (let j = i; j < n; j++) AtA[i][j] += r[i] * r[j]; }
   }
   for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) AtA[i][j] = AtA[j][i];
-  return solve(AtA, Atb);
+  return lsq(AtA, Atb);
 }
 
-// Levenberg-Marquardt on all coefficients and the parts' parameters together (Gauss-Newton steps, damped when a
+// Levenberg-Marquardt on all coefficients and the spot's parameters together (Gauss-Newton steps, damped when a
 // step makes the error worse); stops after 15 steps or when the error drops by less than 0.5%.
-function fitParts(pts: Pt3[], c0: number[]): Part[] {
+function fitSpot(pts: Pt3[], c0: number[]): Spot {
   // start: guessed from the residual left by the smooth terms, then all strengths solved by linear least squares
   // (so the first step already moves the spot)
-  let parts: Part[] = [guess(pts, pts.map((p) => p.b - at(p, c0, [])))], c = linFit(pts, parts) ?? [...c0, 0];
-  const nl = c.length, n = nl + 3 * parts.length, ns = c0.length;
-  const sse = (cc: number[], pp: Part[]) => { const fns = pp.map(partFn); let e = 0; for (const p of pts) e += (p.b - at(p, cc, fns)) ** 2; return e; };
-  let err = sse(c, parts), lambda = 1e-2;
+  let spot = guess(pts, pts.map((p) => p.b - at(p, c0))), c = linFit(pts, spot);
+  const ns = c0.length, nl = ns + 1, n = nl + 3;
+  const sse = (cc: number[], s: Spot) => { const f = spotFn(s); let e = 0; for (const p of pts) e += (p.b - at(p, cc, f)) ** 2; return e; };
+  let err = sse(c, spot), lambda = 1e-2;
   const J = new Float64Array(n), dg = new Float64Array(3);
   for (let iter = 0; iter < 15; iter++) {
     const JtJ = Array.from({ length: n }, () => new Float64Array(n)), Jtr = new Float64Array(n);
-    const fns = parts.map(partFn);
+    const f = spotFn(spot), k = c[ns];
     for (const p of pts) {
       let m = 0;
       for (let q = 0; q < ns; q++) { J[q] = p.t[q]; m += p.t[q] * c[q]; }
-      for (let q = 0; q < parts.length; q++) {
-        const g = fns[q].grad(p.uv[0], p.uv[1], dg), k = c[ns + q], o = nl + 3 * q;
-        J[ns + q] = g; J[o] = k * dg[0]; J[o + 1] = k * dg[1]; J[o + 2] = k * dg[2]; m += k * g;
-      }
+      const g = f.grad(p.uv[0], p.uv[1], dg);
+      J[ns] = g; J[nl] = k * dg[0]; J[nl + 1] = k * dg[1]; J[nl + 2] = k * dg[2]; m += k * g;
       const r = p.b - m;
       for (let a = 0; a < n; a++) { const ja = J[a]; Jtr[a] += ja * r; const row = JtJ[a]; for (let b = a; b < n; b++) row[b] += ja * J[b]; }
     }
     for (let a = 0; a < n; a++) for (let b = 0; b < a; b++) JtJ[a][b] = JtJ[b][a];
     let improved = false, gain = 0;
     for (let tries = 0; tries < 5 && !improved; tries++) {
-      const dl = solve(JtJ.map((row, a) => [...row].map((v, b) => (a === b ? v * (1 + lambda) + 1e-9 : v))), [...Jtr]);
-      const nc = c.map((v, q) => v + dl[q]), np = parts.map((pp, q) => setPart(pp, dl.slice(nl + 3 * q, nl + 3 * q + 3)));
-      const ne = sse(nc, np);
-      if (ne < err) { gain = (err - ne) / err; [c, parts, err] = [nc, np, ne]; lambda = Math.max(1e-6, lambda / 3); improved = true; }
+      const dl = lsq(JtJ.map((row, a) => [...row].map((v, b) => (a === b ? v * (1 + lambda) + 1e-9 : v))), [...Jtr]);
+      const nc = c.map((v, q) => v + dl[q]), next = moved(spot, dl.slice(nl));
+      const ne = sse(nc, next);
+      if (ne < err) { gain = (err - ne) / err; [c, spot, err] = [nc, next, ne]; lambda = Math.max(1e-6, lambda / 3); improved = true; }
       else lambda *= 4;
     }
     if (!improved || gain < 5e-3) break;
   }
-  return parts;
+  return spot;
 }
 
-// per-pixel smooth terms, computed once (they depend only on the position)
-let SMOOTH: Float64Array | null = null;
-function smoothTable(): Float64Array {
-  if (!SMOOTH) {
-    const ns = smooth(0, 0).length;
-    SMOOTH = new Float64Array(CW * CH * ns);
-    for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) SMOOTH.set(smooth(x, y), (y * CW + x) * ns);
-  }
-  return SMOOTH;
-}
+// per-pixel smooth terms (they depend only on the position)
+const SMOOTH = Float64Array.from(Array.from({ length: CW * CH }, (_, i) => smooth(i % CW, Math.floor(i / CW))).flat());
 
 // Brightness of the bare card across a canonical card (see warp), as above, fitted to the paper
-// only. Ink is dropped by refitting to the pixels no darker than 0.9x the fit, 4 times; the parts are fitted once
-// (after 2 refits, on every 6th pixel) and only their strengths refitted after. Returns per-pixel white
+// only. Ink is dropped by refitting to the pixels no darker than 0.9x the fit, 4 times; the spot is fitted once
+// (after 2 refits, on every 6th pixel) and only its strength refitted after. Returns per-pixel white
 // (luminance) and the paper mask.
-export function whiteField(card: Img): { white: Float32Array; paper: Uint8Array } {
+function whiteField(card: Img): { white: Float32Array; paper: Uint8Array } {
   const N = CW * CH, lum = new Float32Array(N), paper = new Uint8Array(N);
   for (let i = 0; i < N; i++) lum[i] = (card.data[i * 4] + card.data[i * 4 + 1] + card.data[i * 4 + 2]) / 3;
   const M = 4; // skip the edge: the rounded corners and the table show there
   for (let y = M; y < CH - M; y++) for (let x = M; x < CW - M; x++) paper[y * CW + x] = 1;
-  const T = smoothTable(), ns = T.length / N;
-  // the basis at each pixel: smooth terms then the parts' values; rebuilt only when the parts change
-  // (the smooth terms T, then the parts' values P: one basis row per pixel, read in that order)
-  let parts: Part[] = [], nb = ns, np = 0, P = new Float64Array(0);
-  const rebuild = () => {
-    np = parts.length;
-    nb = ns + np;
-    P = new Float64Array(N * np);
-    const fns = parts.map(partFn);
-    for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) {
-      const i = y * CW + x, u = x / CW - 0.5, v = (y / CH - 0.5) * 1.5; // UV(x, y)
-      for (let q = 0; q < np; q++) P[i * np + q] = fns[q].value(u, v);
-    }
-  };
+  const T = SMOOTH, ns = T.length / N;
+  // the basis at each pixel: the smooth terms T, then the spot's value P (once it is fitted), read in that order
+  let P: Float64Array | null = null, nb = ns;
   const value = (i: number) => {
     let m = 0;
     for (let q = 0; q < ns; q++) m += T[i * ns + q] * c[q];
-    for (let q = 0; q < np; q++) m += P[i * np + q] * c[ns + q];
-    return m;
+    return P ? m + P[i] * c[ns] : m;
   };
-  const r = new Float64Array(ns + 8); // one pixel's basis row
+  const r = new Float64Array(ns + 1); // one pixel's basis row
   let c: number[] = [];
-  // linear least squares on the basis over the paper pixels of every 2nd row and column (parts fixed)
+  // linear least squares on the basis over the paper pixels of every 2nd row and column (spot fixed)
   const fit = () => {
     const AtA = Array.from({ length: nb }, () => Array.from({ length: nb }, () => 0)), Atb = Array.from({ length: nb }, () => 0);
     let n = 0;
@@ -303,12 +257,12 @@ export function whiteField(card: Img): { white: Float32Array; paper: Uint8Array 
       n++;
       const b = lum[i];
       for (let q = 0; q < ns; q++) r[q] = T[i * ns + q];
-      for (let q = 0; q < np; q++) r[ns + q] = P[i * np + q];
+      if (P) r[ns] = P[i];
       for (let p = 0; p < nb; p++) { const rp = r[p]; Atb[p] += rp * b; const row = AtA[p]; for (let q = p; q < nb; q++) row[q] += rp * r[q]; }
     }
     if (n < 20) return null;
     for (let p = 0; p < nb; p++) for (let q = 0; q < p; q++) AtA[p][q] = AtA[q][p];
-    return solve(AtA, Atb);
+    return lsq(AtA, Atb);
   };
   for (let it = 0; it < 5; it++) {
     if (it === 2 && c.length) {
@@ -317,7 +271,11 @@ export function whiteField(card: Img): { white: Float32Array; paper: Uint8Array 
         const i = y * CW + x;
         if (paper[i]) pts.push({ b: lum[i], t: [...T.subarray(i * ns, i * ns + ns)], uv: UV(x, y) });
       }
-      if (pts.length >= 20) { parts = fitParts(pts, c); rebuild(); }
+      if (pts.length >= 20) {
+        const { value } = spotFn(fitSpot(pts, c));
+        P = Float64Array.from({ length: N }, (_, i) => { const x = i % CW, [u, v] = UV(x, (i - x) / CW); return value(u, v); });
+        nb = ns + 1;
+      }
     }
     const f = fit();
     if (!f) break;
@@ -346,6 +304,8 @@ export function flatten(card: Img): Img {
   return { width: CW, height: CH, data };
 }
 
+// one symbol's interior: darkness (1 = card white, 0 = black) of each pixel 4 px inside the outline, NaN elsewhere;
+// w x h box, row-major; `ink` = median darkness of the symbol's outline ink, `paper` = of the card round it
 export interface Shade { w: number; h: number; v: Float32Array; ink: number; paper: number }
 
 // Measurements of a canonical card (see warp), or null when there is no readable ink.
@@ -413,24 +373,7 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
 
   // Ink blobs (8-connected) at least 20 px wide or tall; smaller blobs are noise and are dropped from the mask. So are
   // blobs that touch a side but never reach the card's middle line: symbols are centred, so that is a shadow's corner.
-  const seen = new Uint8Array(CW * CH);
-  for (let s = 0; s < CW * CH; s++) {
-    if (!ink[s] || seen[s]) continue;
-    const st = [s], px: number[] = [];
-    seen[s] = 1;
-    let x0 = CW, x1 = 0, y0 = CH, y1 = 0;
-    while (st.length) {
-      const p = st.pop()!;
-      px.push(p);
-      const x = p % CW, y = (p - x) / CW;
-      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const q = p + dy * CW + dx;
-          if (ink[q] && !seen[q]) { seen[q] = 1; st.push(q); }
-        }
-      }
-    }
+  for (const { px, x0, x1, y0, y1 } of pieces(ink, CW, CH)) {
     const shadow = (x0 === X0 && x1 < CW / 2) || (x1 === X1 - 1 && x0 > CW / 2);
     if (shadow || Math.max(x1 - x0, y1 - y0) < 20) for (const p of px) ink[p] = 0;
   }
@@ -472,7 +415,7 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
   trace?.('layout', { ink: ink.slice(), spans, fitN, fit, bands: bands(fit), boxes: real });
   if (!real.length) return pale ? null : features(card, trace, true);
 
-  const score = [0, 0, 0], masks: Uint8Array[] = [];
+  const score: [number, number, number] = [0, 0, 0];
   const tones: { tint: number; level: number }[] = [];
   const inkC: number[] = [];
   for (const b of real) {
@@ -564,10 +507,10 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
     const sh: Shade = { w: b.x1 - b.x0 + 1, h: b.y1 - b.y0 + 1, v: sv, ink: inkV.length ? median(inkV) : 0.5, paper: median(paper) };
     const tn = hasInterior(sh) ? tone(sh) : null;
     if (tn) tones.push(tn);
-    masks.push(m); score[shapeNearest(m)] += 1 / real.length;
-    trace?.('symbol', { box: b, outside: out, bw, bh, shade: sh, mask: m, shape: shapeNearest(m), tone: tn, shading: tn && shadeOf(tn) });
+    const shape = shapeNearest(m);
+    score[shape] += 1 / real.length;
+    trace?.('symbol', { box: b, outside: out, bw, bh, shade: sh, mask: m, shape, tone: tn, shading: tn && shadeOf(tn) });
   }
-  const inks = Float32Array.from(inkC);
   // symbols too thin for an interior (under 20 px) do not vote; none at all: open
   const shading: [number, number, number] = [0, 0, 0];
   for (const v of tones) shading[shadeOf(v)] += 1 / tones.length;
@@ -576,18 +519,15 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
   // The counts disagree: the second read wins only when all of its counts agree.
   if (!pale && checks.some((n) => n !== real.length)) {
     const again = features(card, undefined, true);
-    if (again?.checks?.every((n) => n === again.count)) return again;
+    if (again?.checks.every((n) => n === again.count)) return again;
   }
-  return { count: real.length, shape: score as [number, number, number], shading, tones, masks, ink: ink.slice(), checks, colour: colourE(inks), inks, cost: fit.cost };
+  return { count: real.length, shape: score, shading, tones, checks, colour: colourE(Float32Array.from(inkC)), cost: fit.cost };
 }
 
-// Feature thresholds tuned on the synthetic fixtures (see photo.test.ts); real photos may need retuning.
-export function classify(f: Features): Card | null {
-  if (f.count < 1 || f.count > 3) return null;
-  const shape = f.shape.indexOf(Math.max(...f.shape)) as V;
-  const shading = f.shading.indexOf(Math.max(...f.shading)) as V;
-  const colour = f.colour.indexOf(Math.max(...f.colour)) as V;
-  return [(f.count - 1) as V, shape, shading, colour];
+// The card: the best-scoring value of each attribute.
+export function classify(f: Features): Card {
+  const top = (v: number[]) => v.indexOf(Math.max(...v)) as V;
+  return [(f.count - 1) as V, top(f.shape), top(f.shading), top(f.colour)];
 }
 
 // Confidence per attribute (ATTRS order), 0.5..1: a logistic of how far each feature is from the nearest
@@ -595,21 +535,19 @@ export function classify(f: Features): Card | null {
 // fixture cards read ~95-100% (see photo.test.ts).
 const sure = (margin: number, scale: number) => 1 / (1 + Math.exp(-margin / scale));
 export function confidence(f: Features): [number, number, number, number] {
-  const [best, second] = [...f.shape].sort((a, b) => b - a);
-  const [sBest, sSecond] = [...f.shading].sort((a, b) => b - a);
-  const [cBest, cSecond] = [...f.colour].sort((a, b) => b - a);
-  const mid = (k: 'tint' | 'level') => (f.tones?.length ? median(f.tones.map((t) => t[k])) : k === 'tint' ? OPEN : SOLID);
+  const gap = (v: number[]) => { const [best, second] = [...v].sort((a, b) => b - a); return best - second; };
+  const mid = (k: 'tint' | 'level') => (f.tones.length ? median(f.tones.map((t) => t[k])) : k === 'tint' ? OPEN : SOLID);
   return [
     // number: the layout explains the ink, and the independent checks (count.ts) agree with the count: one disagreeing
     // gives 0.85 (under the 0.9 that marks a card to check, yet a clean fixture card where only the weak layout check
     // slips stays above 0.8), two or more 0.3
-    Math.min(sure(12 - f.cost, 2), [1, 0.85, 0.3, 0.3][f.checks?.filter((n) => n !== f.count).length ?? 0]),
+    Math.min(sure(12 - f.cost, 2), [1, 0.85, 0.3, 0.3][f.checks.filter((n) => n !== f.count).length]),
     // shape: gap between the best and second-best share of symbols (symbols disagreeing = unsure)
-    sure(best - second, 0.03),
+    sure(gap(f.shape), 0.03),
     // shading: symbols agree, and the card's tone (median over symbols) is clear of both cuts; no readable inside: a guess
-    Math.min(sure(sBest - sSecond, 0.03), sure(Math.abs(mid('tint') - OPEN), 0.01), sure(Math.abs(mid('level') - SOLID), 0.05)),
-    // colour: gap between the best and second-best share of ink pixel votes
-    sure(cBest - cSecond, 0.03),
+    Math.min(sure(gap(f.shading), 0.03), sure(Math.abs(mid('tint') - OPEN), 0.01), sure(Math.abs(mid('level') - SOLID), 0.05)),
+    // colour: gap between the best and second-best colour score
+    sure(gap(f.colour), 0.03),
   ];
 }
 
@@ -621,8 +559,7 @@ export interface Detected {
 
 export const readQuad = (img: Img, quad: Pt[]): Detected => {
   const f = features(flatten(warp(img, quad)));
-  const card = f && classify(f);
-  return { quad, card, conf: card && f ? confidence(f) : null };
+  return { quad, card: f && classify(f), conf: f && confidence(f) };
 };
 export function detectCards(img: Img): Detected[] {
   return findCards(img).map((quad) => readQuad(img, quad));

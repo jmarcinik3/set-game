@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Icon, SharedDefs } from './components/CardSvg.tsx';
-import { ControlsPanel, KeyboardIcon, TourIcon } from './components/ControlsPanel.tsx';
+import { ControlsPanel } from './components/ControlsPanel.tsx';
 import Solver from './components/Solver.tsx';
 import { Tour, type TourStep } from './components/Tour.tsx';
 
@@ -85,10 +85,10 @@ export default function App() {
             Aa
           </button>
           <button type="button" data-help aria-label="Controls" title="Controls" aria-expanded={showControls} aria-controls={showControls ? 'controls-panel' : undefined} onClick={() => setShowControls(!showControls)}>
-            <KeyboardIcon />
+            <Icon name="keyboard" width={20} height={20} />
           </button>
           <button type="button" aria-label="Take the tour" title="Take the tour" onClick={() => { setShowControls(false); setTour(true); }}>
-            <TourIcon />
+            <Icon name="tour" width={20} height={20} />
           </button>
           <button
             type="button"
@@ -100,7 +100,7 @@ export default function App() {
             }}
           >
             {/* icon of the mode a click switches to: moon in light mode, sun in dark mode */}
-            <Icon name={next === 'dark' ? 'moon' : 'sun'} className="theme-icon" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+            <Icon name={next === 'dark' ? 'moon' : 'sun'} width={20} height={20} />
           </button>
         </div>
       </header>

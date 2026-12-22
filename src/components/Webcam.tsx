@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useInert } from './media.ts';
 
 // Desktop "Take photo": a webcam preview in a dialog (phones use the file input's `capture` instead).
 // `onShot` gets the frame as a PNG file; the stream stops when the dialog closes.
@@ -9,17 +10,8 @@ export function Webcam({ onShot, onClose }: { onShot: (f: File) => void; onClose
   const box = useRef<HTMLDivElement>(null);
   const [err, setErr] = useState('');
   const [ready, setReady] = useState(false); // the first frame has arrived
-  const [back] = useState(() => document.activeElement as HTMLElement | null); // before any autoFocus inside
-  // the page behind is inert while the dialog is open; focus returns to what opened it
-  useEffect(() => {
-    const root = document.getElementById('root');
-    root?.setAttribute('inert', '');
-    box.current?.focus(); // the dialog, not Cancel: an Enter pressed right away does not close it
-    return () => {
-      root?.removeAttribute('inert');
-      back?.focus();
-    };
-  }, [back]);
+  useInert();
+  useEffect(() => box.current?.focus(), []); // the dialog, not Cancel: an Enter pressed right away does not close it
   useEffect(() => {
     let stream: MediaStream | null = null;
     let live = true;

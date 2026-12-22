@@ -2,11 +2,6 @@ import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './CardSvg.tsx';
 
-// app-bar icons (art in src/assets/icon-keyboard.svg, icon-tour.svg)
-const BAR = { width: 20, height: 20, fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' } as const;
-export const KeyboardIcon = () => <Icon name="keyboard" {...BAR} />;
-export const TourIcon = () => <Icon name="tour" {...BAR} />;
-
 // The controls list. Opens under the keyboard button in the app bar.
 // Its right edge lines up with the button's when the panel fits there.
 const right = () => {
@@ -50,7 +45,7 @@ export function ControlsPanel({ items, onClose }: { items: [string, string][]; o
       <div className="palette" style={{ alignItems: 'center' }}>
         <h2 style={{ margin: 0, fontSize: 15 }}>Controls</h2>
         <button ref={close} type="button" aria-label="Close controls" title="Close" style={{ marginLeft: 'auto' }} onClick={onClose}>
-<Icon name="close" width={18} height={18} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" />
+          <Icon name="close" width={18} height={18} />
         </button>
       </div>
       {/* one column: control as a header, its description under it, a line of space between entries */}

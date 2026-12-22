@@ -3,7 +3,7 @@
 // Pure TS (no canvas), seeded, so tests and the browser can both build the same image.
 import { DECK, type Card } from '../set.ts';
 import { apply, homography, type Pt } from '../geom.ts';
-import { OUTLINES } from '../shapes.ts';
+import { OUTLINES, toPoly } from '../shapes.ts';
 import type { Img } from '../photo.ts';
 
 type RGB = readonly [number, number, number];
@@ -23,16 +23,7 @@ function rasterise(poly: Pt[]): Uint8Array {
   const g = new Uint8Array(60 * R * 30 * R);
   for (let j = 0; j < 30 * R; j++) {
     for (let i = 0; i < 60 * R; i++) {
-      const x = (i + 0.5) / R, y = (j + 0.5) / R;
-      let inside = false;
-      let d2 = Infinity;
-      for (let k = 0, l = poly.length - 1; k < poly.length; l = k++) {
-        const [ax, ay] = poly[l], [bx, by] = poly[k];
-        if (ay > y !== by > y && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
-        const dx = bx - ax, dy = by - ay;
-        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
-        d2 = Math.min(d2, (x - ax - t * dx) ** 2 + (y - ay - t * dy) ** 2);
-      }
+      const { inside, d2 } = toPoly(poly, (i + 0.5) / R, (j + 0.5) / R);
       g[j * 60 * R + i] = d2 < 1.5 * 1.5 ? 1 : inside ? 2 : 0;
     }
   }
@@ -60,7 +51,7 @@ export function face(card: Card, u: number, v: number, lay: Layout = {}): RGB | 
   return FACE;
 }
 
-export function rng(seed: number) {
+function rng(seed: number) {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
@@ -87,10 +78,11 @@ export interface SceneOpts {
   cast?: number; // whole-photo colour cast strength (default 0.12)
   // a grey-brown smudge on every card with 2-3 symbols, drawn from one symbol into the next (or across all three)
   // so their ink connects: width in card units (the outline stroke is 3), dark = face brightness under it (0..1)
+  // ink: smeared card ink (the symbols' colour) instead of dirt
   smudge?: { width: number; dark: number; ink?: boolean };
-  layout?: Layout; // symbol size, spacing, orientation (default: this app's cards) // ink: smeared card ink (the symbols' colour) instead of dirt
+  layout?: Layout; // symbol size, spacing, orientation (default: this app's cards)
 }
-export interface Scene {
+interface Scene {
   img: Img;
   truth: { card: Card; corners: Pt[] }[];
 }
