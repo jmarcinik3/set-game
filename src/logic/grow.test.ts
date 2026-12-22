@@ -42,3 +42,19 @@ describe('findCards on degenerate photos', () => {
     });
   }
 });
+
+describe('findCards on a white table (no card borders)', () => {
+  // 3x4 cards of 1-3 oval outlines, card 100 x 155 px, symbol 68 x 33 px, 42 px apart
+  const at: [number, number, number][] = [0, 1, 2].flatMap((r) => [0, 1, 2, 3].map((c): [number, number, number] => [115 + c * 130, 110 + r * 185, ((r * 4 + c) % 3) + 1]));
+  const img = mk(620, 590, (x, y) => (at.some(([cx, cy, n]) => Array.from({ length: n }, (_, i) => cy + (i - (n - 1) / 2) * 42).some((sy) => { const d = Math.hypot((x - cx) / 34, (y - sy) / 16.5); return d <= 1 && d > 0.8; })) ? 60 : 245));
+  it('finds every card from its symbols, at card size', () => {
+    const quads = findCards(img);
+    expect(quads.length).toBe(at.length);
+    for (const [cx, cy] of at) {
+      const q = quads.find((k) => Math.hypot(k.reduce((s, p) => s + p[0], 0) / 4 - cx, k.reduce((s, p) => s + p[1], 0) / 4 - cy) < 8);
+      expect(q).toBeDefined();
+      expect(Math.abs(area(q!)) / (100 * 155)).toBeGreaterThan(0.85);
+      expect(Math.abs(area(q!)) / (100 * 155)).toBeLessThan(1.15);
+    }
+  });
+});

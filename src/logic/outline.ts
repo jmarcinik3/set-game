@@ -643,7 +643,7 @@ function outlinesWith(img: Img, at?: { p: Pt; known: Pt[][] } | null, o: Opts = 
 // edge regions. (The colour lab's rotKeep, which drops outlines turned against the main card direction, is left
 // out: it drops the turned cards of the synthetic test scenes.)
 const OPTS: Opts = { work: 1600, erode: [2, 4], grid: true, across: 0.03, need: 0.5, weak: 0.2, clone: 1.08, edgeRegions: 2, edgeFill: true };
-export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }): Pt[][] {
-  return outlinesWith(img, at ?? null, OPTS);
+export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, seen?: { cardArea: number }): Pt[][] {
+  return outlinesWith(img, at ?? null, seen ? { ...OPTS, ...seen } : OPTS); // seen: what the photo's found cards teach
 }
 
