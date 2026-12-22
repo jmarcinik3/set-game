@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { scene, type SceneOpts } from './fixtures/scene.ts';
-import { classify, confidence, detectAt, detectCards, features, warp } from './photo.ts';
+import { classify, confidence, detectAt, detectCards, features, flatten, warp } from './photo.ts';
 import { outlines } from './outline.ts';
 import { ATTRS, DECK } from './set.ts';
 import type { Pt } from './geom.ts';
@@ -114,6 +114,21 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
       }
       expect(right / n, `count, ${JSON.stringify(smudge)}`).toBeGreaterThanOrEqual(0.95);
       expect(shape / n, `shape, ${JSON.stringify(smudge)}`).toBeGreaterThanOrEqual(0.95);
+    }
+  });
+
+  it("does not count a hard shadow in a card's corner as a symbol", () => {
+    const { img, truth } = scene({ seed: 5, cards: DECK.filter((c) => c[0] === 0).slice(0, 12), light: 0, noise: 0, rotate: 0, perspective: 0 });
+    for (const { card, corners: q } of truth) {
+      const len = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+      const c = warp(img, len(q[0], q[1]) > len(q[1], q[2]) ? [q[1], q[2], q[3], q[0]] : q);
+      for (let y = 0; y < 150; y++) {
+        for (let x = 0; x < 100; x++) {
+          if ((99 - x) / 50 + (149 - y) / 50 < 1) for (let k = 0; k < 3; k++) c.data[(y * 100 + x) * 4 + k] *= 0.6;
+        }
+      }
+      const f = features(flatten(c));
+      expect(f && classify(f), String(card)).toEqual(card);
     }
   });
 });

@@ -411,7 +411,8 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
   }
   trace?.('ink', { ink: ink.slice() });
 
-  // Ink blobs (8-connected) at least 20 px wide or tall; smaller blobs are noise and are dropped from the mask.
+  // Ink blobs (8-connected) at least 20 px wide or tall; smaller blobs are noise and are dropped from the mask. So are
+  // blobs that touch a side but never reach the card's middle line: symbols are centred, so that is a shadow's corner.
   const seen = new Uint8Array(CW * CH);
   for (let s = 0; s < CW * CH; s++) {
     if (!ink[s] || seen[s]) continue;
@@ -430,7 +431,8 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
         }
       }
     }
-    if (Math.max(x1 - x0, y1 - y0) < 20) for (const p of px) ink[p] = 0;
+    const shadow = (x0 === X0 && x1 < CW / 2) || (x1 === X1 - 1 && x0 > CW / 2);
+    if (shadow || Math.max(x1 - x0, y1 - y0) < 20) for (const p of px) ink[p] = 0;
   }
   trace?.('blobs', { ink: ink.slice() });
 
