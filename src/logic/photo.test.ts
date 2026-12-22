@@ -86,17 +86,15 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
     expect(classify(f)).toEqual(truth[0].card);
   });
 
-  it('confidence drops near a threshold, for an unclear layout fit, unequal symbols and split shading readings', () => {
-    const clean = { count: 2, shape: [0.95, 0.6, 0.55] as [number, number, number], shading: [1, 0, 0] as [number, number, number], colour: [0, 1, 0] as [number, number, number], heights: [30, 30], margin: 20, cost: 2, agree: 1 };
+  it('confidence drops near a threshold, for a poor layout fit and a tone near a shading cut', () => {
+    const clean = { count: 2, shape: [0.95, 0.6, 0.55] as [number, number, number], shading: [1, 0, 0] as [number, number, number], colour: [0, 1, 0] as [number, number, number], cost: 2, tones: [{ tint: 0.9, level: 1.05 }] };
     for (const c of confidence(clean)) expect(c).toBeGreaterThan(0.99);
     expect(confidence({ ...clean, shape: [0.8, 0.8, 0.5] })[1]).toBeCloseTo(0.5);
     expect(confidence({ ...clean, colour: [0.5, 0.49, 0.01] })[3]).toBeLessThan(0.8);
-    expect(confidence({ ...clean, votes: [[0, 0, 1], [0, 0, 1]] })[2], 'one reading disagrees').toBeLessThan(0.9);
-    expect(confidence({ ...clean, votes: [[0, 0, 0], [0, 0, 0]] })[2], 'readings agree').toBeGreaterThan(0.99);
-    expect(confidence({ ...clean, agree: 4 / 6 })[2], 'shading readings split').toBeLessThan(0.1);
-    expect(confidence({ ...clean, margin: 0 })[0]).toBeLessThan(0.2);
+    expect(confidence({ ...clean, tones: [{ tint: 0.06, level: 0.15 }] })[2], 'between open and striped').toBeLessThan(0.7);
+    expect(confidence({ ...clean, tones: [{ tint: 0.5, level: 0.78 }] })[2], 'between striped and solid').toBeLessThan(0.7);
+    expect(confidence({ ...clean, tones: [] })[2], 'no readable inside').toBeCloseTo(0.5);
     expect(confidence({ ...clean, cost: 20 })[0]).toBeLessThan(0.05);
-    expect(confidence({ ...clean, heights: [30, 18] })[0]).toBeLessThan(0.01);
     expect(confidence({ ...clean, checks: [clean.count, clean.count, clean.count] })[0], 'checks agree').toBeGreaterThan(0.99);
     const other = clean.count === 1 ? 2 : 1;
     expect(confidence({ ...clean, checks: [clean.count, clean.count, other] })[0], 'one check disagrees: to check').toBeLessThan(0.9);

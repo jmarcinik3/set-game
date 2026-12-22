@@ -41,12 +41,12 @@ function blobs(mask: Uint8Array, W: number, H: number): Sym[] {
       if (!x || !y || x === W - 1 || y === H - 1) edge = true;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy, q = Y * W + X; if (X >= 0 && Y >= 0 && X < W && Y < H && mask[q] && !seen[q]) { seen[q] = 1; st.push(q); } }
     }
-    if (edge || px.length < 25) continue;
+    if (edge) continue;
     const row = new Map<number, [number, number]>();
     for (const p of px) { const x = p % W, y = (p - x) / W, e = row.get(y); if (!e) row.set(y, [x, x]); else { e[0] = Math.min(e[0], x); e[1] = Math.max(e[1], x); } }
     const pts: Pt[] = []; for (const [y, [a, b]] of row) pts.push([a, y], [b + 1, y], [a, y + 1], [b + 1, y + 1]);
     const hull = convexHull(pts), r = minAreaRect(hull);
-    if (r.area < 0.0004 * W * H || r.area > 0.06 * W * H) continue;
+    if (r.area < 0.0006 * W * H) continue;
     let A = 0; hull.forEach((p, i) => { const q = hull[(i + 1) % hull.length]; A += p[0] * q[1] - q[0] * p[1]; }); A = Math.abs(A) / 2;
     const c = r.corners.reduce((m, p) => [m[0] + p[0] / 4, m[1] + p[1] / 4] as Pt, [0, 0] as Pt);
     out.push({ hull, c, a: A, fill: A / r.area });
@@ -76,11 +76,7 @@ export function symbolCards(img: Img, depth = inkDepth(img)): SymbolRead {
   const m = new Uint8Array(W * Hh), m2 = new Uint8Array(W * Hh);
   for (let i = 0; i < W * Hh; i++) m[i] = +(depth[i] > INK);
   for (let y = 1; y < Hh - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x; m2[i] = m[i] | m[i - 1] | m[i + 1] | m[i - W] | m[i + W]; } // close 1 px gaps in thin outlines
-  let syms = blobs(m2, W, Hh).filter((s) => s.fill > 0.42);
-  syms = syms.filter((s) => { const r = minAreaRect(s.hull), q = r.corners, a = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]), b = Math.hypot(q[2][0] - q[1][0], q[2][1] - q[1][1]); return Math.max(a, b) / Math.min(a, b) > 1.15 && Math.max(a, b) / Math.min(a, b) < 4.5; });
-  // the size most symbols share (areas within a factor 4 of the weighted middle one)
-  if (syms.length < 4) return none;
-  const am = mid(syms.map((s) => s.a)); syms = syms.filter((s) => s.a > am / 4 && s.a < am * 4);
+  const syms = blobs(m2, W, Hh).filter((s) => { const r = minAreaRect(s.hull), q = r.corners, a = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]), b = Math.hypot(q[2][0] - q[1][0], q[2][1] - q[1][1]); return Math.max(a, b) / Math.min(a, b) > 1.15 && Math.max(a, b) / Math.min(a, b) < 4.5; });
   if (syms.length < 4) return none;
   // the plane: H = perspective (g, h) after stretch and shear (p, q), about the photo centre. Cost: how unlike the symbols are
   const K = Math.max(W, Hh) / 2, view = ([g, h, p, q]: number[]): Mat3 => { // image -> plane
@@ -99,7 +95,7 @@ export function symbolCards(img: Img, depth = inkDepth(img)): SymbolRead {
     const t0 = r.map((x) => x.t); let bt = 9e9; for (const t of t0) { let s = 0; for (const u of t0) s += rob(Math.sin(2 * (u - t)) / 2, 0.08); bt = Math.min(bt, s); }
     let s = 0; for (let i = 0; i < r.length; i++) s += rob(l[i] - ml, 0.08) + rob(w[i] - mw, 0.12) + rob(l[i] - w[i] - Math.log(2.05), 0.15);
     let pc = 0; for (const [i, j] of pairs) pc += rob(Math.cos(Math.atan2(r[j].c[1] - r[i].c[1], r[j].c[0] - r[i].c[0]) - r[i].t), 0.08);
-    return (s + bt + pc) / r.length + 0.05 * (v[0] ** 2 + v[1] ** 2) + 0.02 * v[2] ** 2;
+    return (s + bt + pc) / r.length + 0.02 * v[2] ** 2;
   };
   // search: Nelder-Mead from a few tilts
   let best = { v: [0, 0, 0, 0], c: cost([0, 0, 0, 0]) };
@@ -122,9 +118,7 @@ export function symbolCards(img: Img, depth = inkDepth(img)): SymbolRead {
     for (let j = 0; j < g.length; j++) ok.forEach((b, n) => { if (!used.has(n) && beside(ok[g[j]], b)) { used.add(n); g.push(n); } });
     if (g.length > 3) return;
     let x = 0, y = 0, c2 = 0, s2 = 0; for (const n of g) { x += ok[n].c[0] / g.length; y += ok[n].c[1] / g.length; c2 += Math.cos(2 * ok[n].t); s2 += Math.sin(2 * ok[n].t); }
-    let t = Math.atan2(s2, c2) / 2;
-    if (g.length > 1) { const far = g.map((n) => ok[n].c).sort((p, q) => Math.hypot(q[0] - x, q[1] - y) - Math.hypot(p[0] - x, p[1] - y)); const u = Math.atan2(far[0][1] - y, far[0][0] - x) + Math.PI / 2; t += Math.atan(Math.tan(u - t)) * 0.5; } // the row's own direction, half and half
-    rows.push({ c: [x, y], t });
+    rows.push({ c: [x, y], t: Math.atan2(s2, c2) / 2 });
   });
   // the camera sees the plane from one side: the inverse maps cards back to the photo
   const box: Q = [[0, 0], [W, 0], [W, Hh], [0, Hh]], back = homography(box.map(([x, y]) => apply(H, x, y)), box);

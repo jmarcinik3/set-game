@@ -5,8 +5,8 @@ import { outlines } from './outline.ts';
 import { findCards } from './grow.ts';
 import { normalise } from './shapes.ts';
 import { shapeNearest } from './shape.ts';
-import { hasInterior, shadeTrio, shadeVotes } from './shading.ts';
-import { cleanInk, countBlobs, countExtent, countLayout } from './count.ts';
+import { hasInterior, OPEN, shadeOf, SOLID, tone } from './shading.ts';
+import { countBlobs, countLayout } from './count.ts';
 import { colourE } from './colour.ts';
 import { select } from './select.ts';
 
@@ -44,26 +44,22 @@ export function warp(img: Img, quad: readonly Pt[]): Img {
 export interface Features {
   count: number; // shapes found (vertical bands of ink)
   shape: [number, number, number]; // share of symbols read as each shape by shapeNearest (shape.ts): diamond, oval, squiggle
-  shading: [number, number, number]; // share of symbols read as each shading by shadeTrio (shading.ts): solid, striped, open
-  votes?: number[][]; // per symbol: the frequency, texture and contrast readings (shadeVotes)
+  shading: [number, number, number]; // share of symbols read as each shading by shadeOf (shading.ts): solid, striped, open
+  tones?: { tint: number; level: number }[]; // per symbol with a readable inside: its tone (shading.ts)
   ink?: Uint8Array; // the cleaned ink mask the count reads (CW x CH, 1 = ink)
   masks?: Uint8Array[]; // per symbol: the filled mask shapeNearest reads (TW x TH, normalised)
-  agree: number; // share of the readings behind shadeTrio (3 per symbol) that agree with the card's shading
-  inks?: Float32Array; // the ink pixels colourShares reads: r, g, b over the card white, darkness; 4 per pixel
-  colour: [number, number, number]; // share of saturation-weighted ink pixel votes per colour by colourShares (colour.ts): red, green, purple
-  heights: number[];
+  inks?: Float32Array; // the ink pixels colourE reads: r, g, b over the card white, darkness; 4 per pixel
+  colour: [number, number, number]; // score per colour by colourE (colour.ts): red, green, purple
   checks?: number[]; // independent counts (fit alone, blobs, layout fit on the crop): any disagreeing lowers the number confidence
   cost: number; // how badly the layout fit explains the ink, in entries (0 = perfectly)
-  margin: number; // symbol entries the best layout with another count gets wrong beyond the chosen fit (0 = a tie) // px height of each shape (a card is 150 px tall): equal on a clean read, tall when shapes merged
 }
 
 const median = (a: ArrayLike<number>) => select(a, a.length >> 1);
 
 // Layout model: n symbols each h long along the layout axis, gaps of g, centred on the card shifted by d.
 // axis 0: stacked down the card (fit to rows); axis 1: side by side (fit to columns). Whole card units.
-// cost: how badly the fit explains the profile, in entries (see fitLayout); margin: the best fit with another count
-// costs this much more (0 = a tie).
-export interface Fit { axis: 0 | 1; n: number; h: number; g: number; d: number; cost: number; margin: number }
+// cost: how badly the fit explains the profile, in entries (see fitLayout).
+export interface Fit { axis: 0 | 1; n: number; h: number; g: number; d: number; cost: number }
 const AXES = [{ lo: 12, hi: CH - 12, mid: CH / 2 }, { lo: 10, hi: CW - 10, mid: CW / 2 }];
 const bands = ({ axis, n, h, g, d }: Pick<Fit, 'axis' | 'n' | 'h' | 'g' | 'd'>) =>
   Array.from({ length: n }, (_, i) => { const c = AXES[axis].mid + d + (i - (n - 1) / 2) * (h + g); return [Math.round(c - h / 2), Math.round(c + h / 2)]; });
@@ -78,9 +74,8 @@ const GAP = 3; // cost per entry a gap is narrower than 3: splitting needs some 
 // axis (see holes). For each axis and count the
 // fit starts from the extent of the symbol entries (and from the runs of symbol entries when there are n runs) and
 // moves h, g, d one unit at a time while the cost drops: a few dozen evaluations, no bounds on the values.
-// only: fit just that count (the hybrid count's extent fallback)
-export function fitLayout(span: number[][], only?: number): Fit | null {
-  const fits: Omit<Fit, 'margin'>[] = [];
+export function fitLayout(span: number[][]): Fit | null {
+  const fits: Fit[] = [];
   // Across the layout axis the symbols form one solid block: the empty entries between the first and last symbol
   // entry of the other axis count against this axis (three stacked symbols are not one tall upright one).
   const holes = span.map((sp, a) => {
@@ -116,7 +111,6 @@ export function fitLayout(span: number[][], only?: number): Fit | null {
     }
     const A = runs[0][0], B = runs[runs.length - 1][1], E = B - A;
     for (let n = 1; n <= 3; n++) {
-      if (only && n !== only) continue;
       const h0 = Math.round(E / (n + 0.2 * (n - 1)));
       const starts: [number, number, number][] = [[h0, n === 1 ? 0 : Math.round(0.2 * h0), Math.round((A + B) / 2 - mid)]];
       if (runs.length === n && n > 1) {
@@ -140,9 +134,7 @@ export function fitLayout(span: number[][], only?: number): Fit | null {
     }
   }
   if (!fits.length) return null;
-  const best = fits.reduce((a, b) => (b.cost < a.cost ? b : a));
-  const other = Math.min(...fits.filter((f) => f.n !== best.n).map((f) => f.cost));
-  return { ...best, margin: only ? 0 : Math.min(99, other - best.cost) };
+  return fits.reduce((a, b) => (b.cost < a.cost ? b : a));
 }
 
 // one symbol's interior: darkness (1 = card white, 0 = black) of each pixel 4 px inside the outline, NaN elsewhere;
@@ -162,29 +154,17 @@ function solve(AtA: number[][], Atb: number[]): number[] {
 }
 
 // The card's brightness: a light direction (linear), plus one round spot of light or shade (centre, size and
-// strength fitted) and one straight shadow edge (angle, position and blur fitted; a nearby object gives a sharp
-// edge, a farther one a soft edge).
+// strength fitted).
 
 // Fitted shapes on top of the smooth terms. Coordinates: u across, v down, in card widths (v scaled 1.5 so a
-// spot is round on the card), centre 0. edge: a soft step, normal angle a, offset t, blur exp(lw); spot: a
-// Gaussian at (cx, cy), radius exp(ls). Each also has a linear strength (in the coefficients).
-type Part = { kind: 'edge'; a: number; t: number; lw: number } | { kind: 'spot'; cx: number; cy: number; ls: number };
+// spot is round on the card), centre 0. spot: a Gaussian at (cx, cy), radius exp(ls), with a linear strength (in the
+// coefficients).
+type Part = { cx: number; cy: number; ls: number };
 const UV = (x: number, y: number) => [x / CW - 0.5, (y / CH - 0.5) * 1.5];
 // value of a part at (u, v) and its derivatives by the part's 3 parameters (into `out`)
 // The part's constants (exp, cos, sin of its parameters) are computed once per part, not per pixel.
 type PartFn = { value: (u: number, v: number) => number; grad: (u: number, v: number, out: Float64Array) => number };
 function partFn(p: Part): PartFn {
-  if (p.kind === 'edge') {
-    const w = Math.exp(p.lw), ca = Math.cos(p.a), sa = Math.sin(p.a), t = p.t;
-    return {
-      value: (u, v) => 1 / (1 + Math.exp(-((u * ca + v * sa - t) / w))),
-      grad: (u, v, out) => {
-        const z = (u * ca + v * sa - t) / w, s = 1 / (1 + Math.exp(-z)), d = s * (1 - s);
-        out[0] = (d * (-u * sa + v * ca)) / w; out[1] = -d / w; out[2] = -d * z;
-        return s;
-      },
-    };
-  }
   const r2 = Math.exp(2 * p.ls), r22 = 2 * r2, cx = p.cx, cy = p.cy;
   return {
     value: (u, v) => { const du = u - cx, dv = v - cy; return Math.exp(-(du * du + dv * dv) / r22); },
@@ -196,12 +176,9 @@ function partFn(p: Part): PartFn {
   };
 }
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-const setPart = (p: Part, q: number[]): Part => (p.kind === 'edge'
-  ? { kind: 'edge', a: p.a + q[0], t: clamp(p.t + q[1], -1.2, 1.2), lw: clamp(p.lw + q[2], Math.log(0.008), Math.log(0.4)) }
-  : { kind: 'spot', cx: clamp(p.cx + q[0], -1, 1), cy: clamp(p.cy + q[1], -1.5, 1.5), ls: clamp(p.ls + q[2], Math.log(0.05), Math.log(1.5)) });
+const setPart = (p: Part, q: number[]): Part => ({ cx: clamp(p.cx + q[0], -1, 1), cy: clamp(p.cy + q[1], -1.5, 1.5), ls: clamp(p.ls + q[2], Math.log(0.05), Math.log(1.5)) });
 
 const smooth = (x: number, y: number) => [1, x / CW - 0.5, y / CH - 0.5];
-const PARTS: Part['kind'][] = ['spot', 'edge'];
 
 type Pt3 = { b: number; t: number[]; uv: number[] };
 // the model at one point: smooth terms then each part's value, times the coefficients
@@ -212,21 +189,16 @@ function at(p: Pt3, c: number[], parts: PartFn[]): number {
   return m;
 }
 
-// Starting guess for each part from the residual of the smooth fit: an edge between the centres of the darker and
-// the brighter pixels; a spot at the centre of the residual's stronger sign, radius 0.3.
-function guess(pts: Pt3[], res: number[], kind: Part['kind']): Part {
+// Starting guess for the spot from the residual of the smooth fit: at the centre of the residual's stronger sign, radius 0.3.
+function guess(pts: Pt3[], res: number[]): Part {
   const cen = (neg: boolean) => {
     let x = 0, y = 0, w = 0;
     res.forEach((r, i) => { if (r < 0 === neg) { const a = Math.abs(r); x += pts[i].uv[0] * a; y += pts[i].uv[1] * a; w += a; } });
     return w ? [x / w, y / w, w] : [0, 0, 0];
   };
   const dk = cen(true), br = cen(false);
-  if (kind === 'edge') {
-    const a = Math.atan2(br[1] - dk[1], br[0] - dk[0]);
-    return { kind: 'edge', a, t: ((dk[0] + br[0]) / 2) * Math.cos(a) + ((dk[1] + br[1]) / 2) * Math.sin(a), lw: Math.log(0.05) };
-  }
   const c = br[2] >= dk[2] ? br : dk;
-  return { kind: 'spot', cx: c[0], cy: c[1], ls: Math.log(0.3) };
+  return { cx: c[0], cy: c[1], ls: Math.log(0.3) };
 }
 
 // Linear least squares for the smooth terms and the parts' strengths, the parts' shapes fixed.
@@ -244,16 +216,10 @@ function linFit(pts: Pt3[], parts: Part[]): number[] | null {
 
 // Levenberg-Marquardt on all coefficients and the parts' parameters together (Gauss-Newton steps, damped when a
 // step makes the error worse); stops after 15 steps or when the error drops by less than 0.5%.
-function fitParts(pts: Pt3[], c0: number[], kinds: Part['kind'][]): Part[] {
-  // start: one part at a time, each guessed from the residual left by the smooth terms and the parts before it,
-  // then all strengths solved by linear least squares (so the first step already moves the parts' shapes)
-  let parts: Part[] = [], c = [...c0];
-  for (const k of kinds) {
-    const fns = parts.map(partFn);
-    const res = pts.map((p) => p.b - at(p, c, fns));
-    parts = [...parts, guess(pts, res, k)];
-    c = linFit(pts, parts) ?? [...c, 0];
-  }
+function fitParts(pts: Pt3[], c0: number[]): Part[] {
+  // start: guessed from the residual left by the smooth terms, then all strengths solved by linear least squares
+  // (so the first step already moves the spot)
+  let parts: Part[] = [guess(pts, pts.map((p) => p.b - at(p, c0, [])))], c = linFit(pts, parts) ?? [...c0, 0];
   const nl = c.length, n = nl + 3 * parts.length, ns = c0.length;
   const sse = (cc: number[], pp: Part[]) => { const fns = pp.map(partFn); let e = 0; for (const p of pts) e += (p.b - at(p, cc, fns)) ** 2; return e; };
   let err = sse(c, parts), lambda = 1e-2;
@@ -351,7 +317,7 @@ export function whiteField(card: Img): { white: Float32Array; paper: Uint8Array 
         const i = y * CW + x;
         if (paper[i]) pts.push({ b: lum[i], t: [...T.subarray(i * ns, i * ns + ns)], uv: UV(x, y) });
       }
-      if (pts.length >= 20) { parts = fitParts(pts, c, PARTS); rebuild(); }
+      if (pts.length >= 20) { parts = fitParts(pts, c); rebuild(); }
     }
     const f = fit();
     if (!f) break;
@@ -380,7 +346,7 @@ export function flatten(card: Img): Img {
   return { width: CW, height: CH, data };
 }
 
-export interface Shade { w: number; h: number; v: Float32Array; ink: number }
+export interface Shade { w: number; h: number; v: Float32Array; ink: number; paper: number }
 
 // Measurements of a canonical card (see warp), or null when there is no readable ink.
 // trace (debug, e.g. a steps page): called with each intermediate result; it must not change them
@@ -428,14 +394,14 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
   }
   const dark = (x: number, y: number) => raw(x, y) / gain[y * CW + x];
   trace?.('white', { bg, raw: rawA, gain });
-  // Ink cut: 0.7. When no symbol layout fits that ink (faint outlines on a pale card), one retry with the cut halfway
+  // Ink cut: 0.75. When no symbol layout fits that ink (faint outlines on a pale card), one retry with the cut halfway
   // between the card white and the card's darkest ink (its 0.5th percentile of darkness), at most 0.9. On 202 labelled
   // real cards this reads the 2 cards that read nothing before and changes no other card.
-  let cut = 0.7;
+  let cut = 0.75;
   if (pale) {
     const dv: number[] = [];
     for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) dv.push(dark(x, y));
-    cut = Math.min(0.9, Math.max(0.7, (1 + select(dv, Math.floor(dv.length * 0.005))) / 2));
+    cut = Math.min(0.9, Math.max(0.75, (1 + select(dv, Math.floor(dv.length * 0.005))) / 2));
   }
   const ink = new Uint8Array(CW * CH);
   for (let y = Y0; y < Y1; y++) {
@@ -467,8 +433,6 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
     if (Math.max(x1 - x0, y1 - y0) < 20) for (const p of px) ink[p] = 0;
   }
   trace?.('blobs', { ink: ink.slice() });
-  // hybrid count step 1: drop ink runs under half a symbol tall (a strip of shadow or table at the card edge)
-  ink.set(cleanInk(ink));
 
   // Profiles along both axes: per row the x extent of its ink, per column the y extent. An entry is a symbol entry
   // when its ink spans >= 15 px, so a smudge joining two symbols only adds narrow entries.
@@ -482,17 +446,10 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
     }
   }
   const lo = [left, top], hi = [right, bottom];
-  // Hybrid count: fit on the cleaned ink; in a near tie (margin under 3) the extent count picks the layout.
   const spans = lo.map((l, a) => l.map((v, t) => hi[a][t] - v));
-  let fit = fitLayout(spans);
+  const fit = fitLayout(spans);
   if (!fit) return pale ? null : features(card, trace, true);
   const fitN = fit.n;
-  let extent: number | undefined;
-  if (fit.margin < 3) {
-    const e = countExtent(ink);
-    extent = e;
-    if (e !== fit.n) fit = fitLayout(spans, e) ?? fit;
-  }
   // Each symbol: the symbol entries in its band (plus 3 for a slightly off fit), then the narrow tips (diamond points,
   // squiggle ends) up to a quarter symbol past the band and never past the middle of a gap: a smudge would join it.
   const { lo: A0, hi: A1 } = AXES[fit.axis], [l, h] = [lo[fit.axis], hi[fit.axis]];
@@ -510,11 +467,11 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
     if (s1 - s0 < 8) continue;
     real.push(fit.axis === 0 ? { x0: c0, x1: c1, y0: s0, y1: s1 } : { x0: s0, x1: s1, y0: c0, y1: c1 });
   }
-  trace?.('layout', { ink: ink.slice(), spans, fitN, extent, fit, bands: bands(fit), boxes: real });
+  trace?.('layout', { ink: ink.slice(), spans, fitN, fit, bands: bands(fit), boxes: real });
   if (!real.length) return pale ? null : features(card, trace, true);
 
   const score = [0, 0, 0], masks: Uint8Array[] = [];
-  const shades: number[] = [], votes: number[][] = [];
+  const tones: { tint: number; level: number }[] = [];
   const inkC: number[] = [];
   for (const b of real) {
     const sv = new Float32Array((b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1)).fill(NaN), inkV: number[] = [];
@@ -597,19 +554,25 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
     const pts: Pt[] = [];
     for (let j = 1; j < bh - 1; j++) for (let i = 1; i < bw - 1; i++) if (opened(i, j)) pts.push([i, j]);
     const m = normalise(pts, opened);
-    const sh: Shade = { w: b.x1 - b.x0 + 1, h: b.y1 - b.y0 + 1, v: sv, ink: inkV.length ? median(inkV) : 0.5 };
-    if (hasInterior(sh)) { const v = shadeVotes(sh); votes.push(v); shades.push(shadeTrio(sh, v)); }
+    // the paper round the symbol: the frames 4 and 5 px outside its box, so a shadow on the card counts for both
+    const paper: number[] = [];
+    for (const k of [4, 5]) {
+      const x0 = Math.max(8, b.x0 - k), x1 = Math.min(CW - 9, b.x1 + k), y0 = Math.max(8, b.y0 - k), y1 = Math.min(CH - 9, b.y1 + k);
+      for (let x = x0; x <= x1; x++) paper.push(dark(x, y0), dark(x, y1));
+      for (let y = y0; y <= y1; y++) paper.push(dark(x0, y), dark(x1, y));
+    }
+    const sh: Shade = { w: b.x1 - b.x0 + 1, h: b.y1 - b.y0 + 1, v: sv, ink: inkV.length ? median(inkV) : 0.5, paper: median(paper) };
+    const tn = hasInterior(sh) ? tone(sh) : null;
+    if (tn) tones.push(tn);
     masks.push(m); score[shapeNearest(m)] += 1 / real.length;
-    trace?.('symbol', { box: b, outside: out, bw, bh, shade: sh, mask: m, shape: shapeNearest(m), votes: hasInterior(sh) ? shadeVotes(sh) : null, shading: hasInterior(sh) ? shadeTrio(sh) : null });
+    trace?.('symbol', { box: b, outside: out, bw, bh, shade: sh, mask: m, shape: shapeNearest(m), tone: tn, shading: tn && shadeOf(tn) });
   }
   const inks = Float32Array.from(inkC);
   // symbols too thin for an interior (under 20 px) do not vote; none at all: open
   const shading: [number, number, number] = [0, 0, 0];
-  for (const v of shades) shading[v] += 1 / shades.length;
-  if (!shades.length) shading[2] = 1;
-  const won = shading.indexOf(Math.max(...shading)), all = votes.flat();
-  const agree = all.length ? all.filter((v) => v === won).length / all.length : 0.5; // no interior: a guess
-  return { count: real.length, shape: score as [number, number, number], shading, agree, votes, masks, ink: ink.slice(), checks: [fitN, countBlobs(ink), countLayout(card)], colour: colourE(inks), inks, heights: real.map((b) => (fit.axis === 0 ? b.y1 - b.y0 : b.x1 - b.x0) + 1), margin: fit.margin, cost: fit.cost };
+  for (const v of tones) shading[shadeOf(v)] += 1 / tones.length;
+  if (!tones.length) shading[2] = 1;
+  return { count: real.length, shape: score as [number, number, number], shading, tones, masks, ink: ink.slice(), checks: [fitN, countBlobs(ink), countLayout(card)], colour: colourE(inks), inks, cost: fit.cost };
 }
 
 // Feature thresholds tuned on the synthetic fixtures (see photo.test.ts); real photos may need retuning.
@@ -624,29 +587,21 @@ export function classify(f: Features): Card | null {
 // Confidence per attribute (ATTRS order), 0.5..1: a logistic of how far each feature is from the nearest
 // classify threshold (0.5 = on a threshold). A heuristic, not a calibrated probability; scales picked so clean
 // fixture cards read ~95-100% (see photo.test.ts).
-// how many of the three shading readings, taken as a majority over the symbols, differ from the card's shading
-function shadeSplit(f: Features): number {
-  if (!f.votes?.length) return 0;
-  const won = f.shading.indexOf(Math.max(...f.shading));
-  return [0, 1, 2].filter((k) => { const n = [0, 0, 0]; for (const v of f.votes!) n[v[k]]++; return n.indexOf(Math.max(...n)) !== won; }).length;
-}
 const sure = (margin: number, scale: number) => 1 / (1 + Math.exp(-margin / scale));
 export function confidence(f: Features): [number, number, number, number] {
-  const tall = Math.max(...f.heights);
   const [best, second] = [...f.shape].sort((a, b) => b - a);
   const [sBest, sSecond] = [...f.shading].sort((a, b) => b - a);
   const [cBest, cSecond] = [...f.colour].sort((a, b) => b - a);
+  const mid = (k: 'tint' | 'level') => (f.tones?.length ? median(f.tones.map((t) => t[k])) : k === 'tint' ? OPEN : SOLID);
   return [
-    // number: symbols of equal length, and a clear win of the chosen layout over every layout with another count
-    // (a clean one-symbol card wins by ~4.5 entries: sure; a near tie under 3 stays unsure)
-    // and the independent checks (count.ts) agree with the count: one disagreeing gives 0.85 (under the 0.9 that marks a
-    // card to check, yet a clean fixture card where only the weak layout check slips stays above 0.8), two or more 0.3
-    Math.min(sure(Math.min(...f.heights) / tall - 0.8, 0.03), sure(f.margin - 2, 1), sure(12 - f.cost, 2), [1, 0.85, 0.3, 0.3][f.checks?.filter((n) => n !== f.count).length ?? 0]),
+    // number: the layout explains the ink, and the independent checks (count.ts) agree with the count: one disagreeing
+    // gives 0.85 (under the 0.9 that marks a card to check, yet a clean fixture card where only the weak layout check
+    // slips stays above 0.8), two or more 0.3
+    Math.min(sure(12 - f.cost, 2), [1, 0.85, 0.3, 0.3][f.checks?.filter((n) => n !== f.count).length ?? 0]),
     // shape: gap between the best and second-best share of symbols (symbols disagreeing = unsure)
     sure(best - second, 0.03),
-    // shading: symbols agree, and the three readings behind each agree (2 of 3 on one symbol is unsure)
-    // and each reading's card-level majority (frequency, texture, contrast over symbols) agrees: tiers as for number
-    Math.min(sure(sBest - sSecond, 0.03), sure(f.agree - 0.8, 0.04), [1, 0.85, 0.3, 0.3][shadeSplit(f)]),
+    // shading: symbols agree, and the card's tone (median over symbols) is clear of both cuts; no readable inside: a guess
+    Math.min(sure(sBest - sSecond, 0.03), sure(Math.abs(mid('tint') - OPEN), 0.01), sure(Math.abs(mid('level') - SOLID), 0.05)),
     // colour: gap between the best and second-best share of ink pixel votes
     sure(cBest - cSecond, 0.03),
   ];

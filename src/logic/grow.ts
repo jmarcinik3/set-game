@@ -2,8 +2,7 @@
 //
 // 1. Work at 800 px. Canny edges (blur 1, the top 10% of edge strength), also thickened 1 px (`near`, for snapping and
 //    scoring) and 6 px (`wide`, for ranking rough guesses).
-// 2. Seed: candidates of three finders (the region detector `outlines`, white blobs, cards built around rows of symbols),
-//    each snapped to the edges; the best outline that is card-shaped, bright inside and framed (darker outside on 2+
+// 2. Seed: candidates of two finders (the region detector `outlines`, white blobs), each snapped to the edges; the best outline that is card-shaped, bright inside and framed (darker outside on 2+
 //    sides) is the first card. It gives the table's perspective H: photo -> plane, a card = 100 x 155 on the plane.
 // 3. Grow, one step: warp the photo flat with H, run `outlines` on it, map its candidates back and snap them; every one
 //    that passes is added, best first, no overlaps. When none passes, guess one grid step past each pair of found cards
@@ -283,54 +282,12 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
       for (let i = 0; i < N; i++) { const mx = Math.max(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]), mn = Math.min(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]); m[i] = L[i] > 0.8 * top && (mx - mn) / (mx || 1) < 0.25 ? 1 : 0; }
       return regions(m, 0.004 * W * Hh, 0.2 * W * Hh).map((px) => order(minAreaRect(convexHull(px)).corners));
     }],
-    // cards around their symbols, for touching cards whose own outline is not closed: areas enclosed by edges of symbol
-    // size, in rows of 1-3 alike symbols side by side; a card around each row (short side along the symbol, width =
-    // symbol length / 0.64, at 0.85 / 1 / 1.15 times that, long side 1.4-2.1 times the width)
-    ['symbol rows', () => {
-      const walls = Uint8Array.from(near, (v) => 1 - v);
-      // direction from the pixels' principal axis (a diamond's smallest rectangle can sit at 45 degrees), size from the extent along and across it
-      const syms = regions(walls, 0.0008 * W * Hh, 0.05 * W * Hh).map((px) => {
-        let mx = 0, my = 0; for (const [x, y] of px) { mx += x; my += y; } mx /= px.length; my /= px.length;
-        let sxx = 0, syy = 0, sxy = 0; for (const [x, y] of px) { sxx += (x - mx) ** 2; syy += (y - my) ** 2; sxy += (x - mx) * (y - my); }
-        const t = 0.5 * Math.atan2(2 * sxy, sxx - syy), u = [Math.cos(t), Math.sin(t)];
-        let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
-        for (const [x, y] of px) { const a = (x - mx) * u[0] + (y - my) * u[1], b = -(x - mx) * u[1] + (y - my) * u[0]; a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, b); b1 = Math.max(b1, b); }
-        const ca = (a0 + a1) / 2, cb = (b0 + b1) / 2;
-        return { c: [mx + ca * u[0] - cb * u[1], my + ca * u[1] + cb * u[0]] as Pt, u, l: a1 - a0 + 1, w: b1 - b0 + 1 };
-      }).filter((m) => m.l / m.w > 1.4 && m.l / m.w < 2.8);
-      // neighbours: alike size and turn, beside each other across the long axis (1.2-2.0 widths), not offset along it
-      const nb = syms.map((m) => syms.filter((o) => {
-        if (o === m || Math.abs(o.l / m.l - 1) > 0.2 || Math.abs(m.u[0] * o.u[1] - m.u[1] * o.u[0]) > 0.2) return false;
-        const dx = o.c[0] - m.c[0], dy = o.c[1] - m.c[1], along = Math.abs(dx * m.u[0] + dy * m.u[1]), across = Math.abs(-dx * m.u[1] + dy * m.u[0]);
-        return along < 0.25 * m.l && across > 1.2 * m.w && across < 2.0 * m.w;
-      }));
-      const out: Q[] = [], centres: Pt[] = [];
-      syms.forEach((m, i) => {
-        // the row's centre: the middle symbol of 3, the middle of 2 (only from the left one of the pair), or a lone symbol
-        let c: Pt | null = null;
-        if (nb[i].length >= 2) c = m.c;
-        else if (nb[i].length === 1) { const o = nb[i][0]; if (nb[syms.indexOf(o)].length === 1 && (o.c[0] > m.c[0] || (o.c[0] === m.c[0] && o.c[1] > m.c[1]))) c = [(m.c[0] + o.c[0]) / 2, (m.c[1] + o.c[1]) / 2]; }
-        else c = m.c;
-        if (!c || centres.some((p) => Math.hypot(p[0] - c![0], p[1] - c![1]) < 0.5 * m.w)) return;
-        centres.push(c);
-        const n = [-m.u[1], m.u[0]];
-        for (const kk of [0.85, 1, 1.15]) for (const r of [1.4, 1.6, 1.85, 2.1]) {
-          const S = (kk * m.l) / 0.64, L = r * S;
-          out.push(order([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [c![0] + (a * S * m.u[0]) / 2 + (b * L * n[0]) / 2, c![1] + (a * S * m.u[1]) / 2 + (b * L * n[1]) / 2] as Pt)));
-        }
-      });
-      return out;
-    }],
   ];
-  // each candidate snapped at every distance in SNAPS: its best result that is card-shaped, bright and framed (symbol rows
-  // skips framed: its cards touch, or lie on a light table)
+  // each candidate snapped at every distance in SNAPS: its best result that is card-shaped, bright and framed
   const seedCands: { q: Q; by: string; score: number }[] = [];
   for (const [by, find] of SEEDS) {
-    let raw = find().filter(seedLike);
-    // symbol rows makes 12 guesses per row: only the 12 best on the widened edges are snapped
-    if (by === 'symbol rows') raw = raw.map((q) => ({ q, s: coverage(q, wide).mean })).sort((a, b) => b.s - a.s).slice(0, 12).map((x) => x.q);
-    for (const q0 of raw) {
-      const best = snapAll(q0, SNAPS).map(order).filter((q) => seedLike(q) && bright(q) && (by === 'symbol rows' || framed(q))).map((q) => ({ q, score: coverage(q).mean })).sort((a, b) => b.score - a.score)[0];
+    for (const q0 of find().filter(seedLike)) {
+      const best = snapAll(q0, SNAPS).map(order).filter((q) => seedLike(q) && bright(q) && framed(q)).map((q) => ({ q, score: coverage(q).mean })).sort((a, b) => b.score - a.score)[0];
       if (best) seedCands.push({ ...best, by });
     }
   }
@@ -553,11 +510,6 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
     if (hit.length && (a < 0.7 * A0 || a > 1.4 * A0 || hit.some((k) => qa(k.q) >= 0.7 * a))) continue;
     for (const k of hit) cards.splice(cards.indexOf(k), 1);
     cards.push({ q: c.q, score: c.score }); loose.push(c.q);
-  }
-  // audit: with 5+ cards, drop what does not look like the others
-  if (cards.length >= 5) {
-    const rs = cards.map((c) => ring(c.q)), rm = mid(rs), mad = mid(rs.map((x) => Math.abs(x - rm)));
-    for (let i = cards.length - 1; i >= 0; i--) if (rs[i] < rm - Math.max(0.2, 6 * mad) || coverage(cards[i].q).mean < 0.35) cards.splice(i, 1);
   }
   trace?.({ kind: 'loose', added: loose });
   const quads = merge(cards).map((c) => c.q.map(([x, y]): Pt => [x / k, y / k]));
