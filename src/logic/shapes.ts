@@ -1,5 +1,5 @@
-// Shape outlines from the app's own art (src/assets/shape-*.svg), shared by the photo reader's templates and the
-// synthetic fixtures, plus the filled template masks the reader compares each detected symbol against.
+// Shape outlines from the app's own art (src/assets/shape-*.svg), shared by the photo reader (shape.ts) and the
+// synthetic fixtures.
 import diamondSvg from '../assets/shape-diamond.svg?raw';
 import ovalSvg from '../assets/shape-oval.svg?raw';
 import squiggleSvg from '../assets/shape-squiggle.svg?raw';
@@ -55,33 +55,6 @@ function outline(raw: string): Pt[] {
 // Outline per shape value (diamond, oval, squiggle), in the 60 x 30 viewBox.
 export const OUTLINES: Pt[][] = [diamondSvg, ovalSvg, squiggleSvg].map(outline);
 
-export const TW = 48, TH = 24; // template grid; a symbol is resampled to this size
-
-// Resample a filled shape, given as its pixel centres and a membership test, to TW x TH along its own principal
-// axes (image moments): undoes leftover rotation from the card warp and scales to the shape's extent.
-export function normalise(pts: readonly Pt[], filled: (x: number, y: number) => boolean): Uint8Array {
-  const m = new Uint8Array(TW * TH);
-  if (!pts.length) return m;
-  let mx = 0, my = 0;
-  for (const [x, y] of pts) { mx += x; my += y; }
-  mx /= pts.length; my /= pts.length;
-  let sxx = 0, syy = 0, sxy = 0;
-  for (const [x, y] of pts) { sxx += (x - mx) ** 2; syy += (y - my) ** 2; sxy += (x - mx) * (y - my); }
-  const t = 0.5 * Math.atan2(2 * sxy, sxx - syy), c = Math.cos(t), s = Math.sin(t);
-  let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
-  for (const [x, y] of pts) {
-    const u = (x - mx) * c + (y - my) * s, v = -(x - mx) * s + (y - my) * c;
-    u0 = Math.min(u0, u - 0.5); u1 = Math.max(u1, u + 0.5); v0 = Math.min(v0, v - 0.5); v1 = Math.max(v1, v + 0.5);
-  }
-  for (let j = 0; j < TH; j++) {
-    for (let i = 0; i < TW; i++) {
-      const u = u0 + ((i + 0.5) / TW) * (u1 - u0), v = v0 + ((j + 0.5) / TH) * (v1 - v0);
-      m[j * TW + i] = filled(Math.round(mx + u * c - v * s), Math.round(my + u * s + v * c)) ? 1 : 0;
-    }
-  }
-  return m;
-}
-
 // Whether (x, y) is inside the polygon, and its squared distance to the outline.
 export function toPoly(poly: readonly Pt[], x: number, y: number): { inside: boolean; d2: number } {
   let inside = false, d2 = Infinity;
@@ -94,20 +67,3 @@ export function toPoly(poly: readonly Pt[], x: number, y: number): { inside: boo
   }
   return { inside, d2 };
 }
-
-// Filled template (outline plus the 1.5-unit half stroke), rasterised at 2 px per unit (about a warped card's
-// scale) and normalised like a detected symbol.
-function template(poly: Pt[]): Uint8Array {
-  const K = 2, H = 1.5, W = 60 * K, Hh = 30 * K;
-  const g = new Uint8Array(W * Hh);
-  const pts: Pt[] = [];
-  for (let j = 0; j < Hh; j++) {
-    for (let i = 0; i < W; i++) {
-      const { inside, d2 } = toPoly(poly, (i + 0.5) / K, (j + 0.5) / K);
-      if (inside || d2 < H * H) { g[j * W + i] = 1; pts.push([i, j]); }
-    }
-  }
-  return normalise(pts, (x, y) => x >= 0 && y >= 0 && x < W && y < Hh && g[y * W + x] === 1);
-}
-export const templates = () => OUTLINES.map(template);
-

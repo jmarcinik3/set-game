@@ -3,9 +3,8 @@ import { cardId, type Card, type V } from './set.ts';
 import { box, homography, pieces, solve, type Pt } from './geom.ts';
 import { outlines } from './outline.ts';
 import { findCards } from './grow.ts';
-import { normalise } from './shapes.ts';
-import { shapeNearest } from './shape.ts';
-import { hasInterior, OPEN, shadeOf, SOLID, tone } from './shading.ts';
+import { misfit } from './shape.ts';
+import { OPEN, shadeOf, SOLID, tone } from './shading.ts';
 import { countBlobs, countLayout } from './count.ts';
 import { colourE } from './colour.ts';
 import { median, select } from './select.ts';
@@ -43,9 +42,9 @@ export function warp(img: Img, quad: readonly Pt[]): Img {
 
 export interface Features {
   count: number; // shapes found (vertical bands of ink)
-  shape: [number, number, number]; // share of symbols read as each shape by shapeNearest (shape.ts): diamond, oval, squiggle
+  shape: [number, number, number]; // how well each drawing fits all symbols together (misfit, shape.ts), shares of 1: diamond, oval, squiggle
   shading: [number, number, number]; // share of symbols read as each shading by shadeOf (shading.ts): solid, striped, open
-  tones: { tint: number; level: number }[]; // per symbol with a readable inside: its tone (shading.ts)
+  tones: { tint: number; level: number }[]; // per symbol: its tone (shading.ts)
   colour: [number, number, number]; // score per colour by colourE (colour.ts): red, green, purple
   checks: number[]; // independent counts (fit alone, blobs, layout fit on the crop): any disagreeing lowers the number confidence
   cost: number; // how badly the layout fit explains the ink, in entries (0 = perfectly)
@@ -304,14 +303,9 @@ export function flatten(card: Img): Img {
   return { width: CW, height: CH, data };
 }
 
-// one symbol's interior: darkness (1 = card white, 0 = black) of each pixel 4 px inside the outline, NaN elsewhere;
-// w x h box, row-major; `ink` = median darkness of the symbol's outline ink, `paper` = of the card round it
-export interface Shade { w: number; h: number; v: Float32Array; ink: number; paper: number }
-
 // Measurements of a canonical card (see warp), or null when there is no readable ink.
 // trace (debug, e.g. a steps page): called with each intermediate result; it must not change them
-// pale: the second read with a looser ink cut (see below)
-export function features(card: Img, trace?: (step: string, data: Record<string, unknown>) => void, pale = false): Features | null {
+export function features(card: Img, trace?: (step: string, data: Record<string, unknown>) => void): Features | null {
   const at = (x: number, y: number, k: number) => card.data[(y * CW + x) * 4 + k];
   // Card white from a band just inside the edge: cancels lighting and colour cast.
   const band: [number[], number[], number[]] = [[], [], []];
@@ -353,20 +347,25 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
     }
   }
   const dark = (x: number, y: number) => raw(x, y) / gain[y * CW + x];
+  // its mean over 5 x 5 px: stripes and noise melt together, the symbol's form and tone stay
+  const soft = (x: number, y: number) => {
+    let t = 0;
+    for (let v = -2; v <= 2; v++) for (let u = -2; u <= 2; u++) t += dark(Math.min(CW - 1, Math.max(0, x + u)), Math.min(CH - 1, Math.max(0, y + v)));
+    return t / 25;
+  };
   trace?.('white', { bg, raw: rawA, gain });
-  // Ink cut: 0.75. One second read with a looser cut, 0.9 or halfway between the card white and the card's darkest ink
-  // (its 0.5th percentile of darkness) if that is higher, when no symbol layout fits the ink (faint outlines on a pale
-  // card) or the three counts disagree (glare or blur faded part of a symbol; see the end of this function).
-  let cut = 0.75;
-  if (pale) {
-    const dv: number[] = [];
-    for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) dv.push(dark(x, y));
-    cut = Math.max(0.9, (1 + select(dv, Math.floor(dv.length * 0.005))) / 2);
-  }
+  // Ink: 0.05 darker than the mean of the 21 x 21 px around it (a summed-area table), so faint, glared and strong ink are
+  // all found in one read. The middle of a solid symbol is as dark as its surroundings and stays empty: only outlines count.
+  const M0 = 8, M1X = CW - 8, M1Y = CH - 8, sum = new Float64Array((CW + 1) * (CH + 1)); // the card's border is left out
+  for (let y = M0; y < M1Y; y++) for (let x = M0, t = 0; x < M1X; x++) { t += dark(x, y); sum[(y + 1) * (CW + 1) + x + 1] = sum[y * (CW + 1) + x + 1] + t; }
+  const around = (x: number, y: number) => {
+    const x0 = Math.max(M0, x - 10), x1 = Math.min(M1X, x + 11), y0 = Math.max(M0, y - 10) * (CW + 1), y1 = Math.min(M1Y, y + 11) * (CW + 1);
+    return (sum[y1 + x1] - sum[y0 + x1] - sum[y1 + x0] + sum[y0 + x0]) / ((x1 - x0) * (y1 - y0) / (CW + 1));
+  };
   const ink = new Uint8Array(CW * CH);
   for (let y = Y0; y < Y1; y++) {
     for (let x = X0; x < X1; x++) {
-      if (dark(x, y) < cut) ink[y * CW + x] = 1;
+      if (dark(x, y) < around(x, y) - 0.05) ink[y * CW + x] = 1;
     }
   }
   trace?.('ink', { ink: ink.slice() });
@@ -393,7 +392,7 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
   const lo = [left, top], hi = [right, bottom];
   const spans = lo.map((l, a) => l.map((v, t) => hi[a][t] - v));
   const fit = fitLayout(spans);
-  if (!fit) return pale ? null : features(card, trace, true);
+  if (!fit) return null;
   const fitN = fit.n;
   // Each symbol: the symbol entries in its band, then the narrow tips (diamond points,
   // squiggle ends) up to a quarter symbol past the band and never past the middle of a gap: a smudge would join it.
@@ -413,121 +412,44 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
     real.push(fit.axis === 0 ? { x0: c0, x1: c1, y0: s0, y1: s1 } : { x0: s0, x1: s1, y0: c0, y1: c1 });
   }
   trace?.('layout', { ink: ink.slice(), spans, fitN, fit, bands: bands(fit), boxes: real });
-  if (!real.length) return pale ? null : features(card, trace, true);
+  if (!real.length) return null;
 
-  const score: [number, number, number] = [0, 0, 0];
+  const off: [number, number, number] = [0, 0, 0];
   const tones: { tint: number; level: number }[] = [];
   const inkC: number[] = [];
   for (const b of real) {
-    const sv = new Float32Array((b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1)).fill(NaN), inkV: number[] = [];
-    // Fill holes: flood the outside of the shape inside its box (padded by 1); whatever is not reached is the shape.
-    const bw = b.x1 - b.x0 + 3, bh = b.y1 - b.y0 + 3;
-    const inkAt = (i: number, j: number) => i > 0 && j > 0 && i < bw - 1 && j < bh - 1 && ink[(b.y0 + j - 1) * CW + b.x0 + i - 1] === 1;
-    // Glare can break an outline, and the flood then leaks inside. Retry with the ink thickened by r (closing gaps
-    // up to 2r px), then grow the outside back by r. Accept the first fill that covers 35% of the box (a diamond covers about half).
-    const flood = (r: number) => {
-      const wall = (i: number, j: number) => {
-        for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) if (di * di + dj * dj <= r * r && inkAt(i + di, j + dj)) return true;
-        return false;
-      };
-      const o = new Uint8Array(bw * bh);
-      const st = [0];
-      o[0] = 1;
-      const blocked = r ? wall : inkAt; // r = 0: the wall is the ink itself
-      const go = (ni: number, nj: number) => {
-        const q = nj * bw + ni;
-        if (!o[q] && !blocked(ni, nj)) { o[q] = 1; st.push(q); }
-      };
-      while (st.length) {
-        const p = st.pop()!;
-        const i = p % bw, j = (p - i) / bw;
-        if (i + 1 < bw) go(i + 1, j);
-        if (i > 0) go(i - 1, j);
-        if (j + 1 < bh) go(i, j + 1);
-        if (j > 0) go(i, j - 1);
-      }
-      if (!r) return o;
-      const g = new Uint8Array(bw * bh); // outside grown back by r, but never over real ink
-      for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++) {
-        if (o[j * bw + i]) { g[j * bw + i] = 1; continue; }
-        if (inkAt(i, j)) continue;
-        search: for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
-          const x = i + di, y = j + dj;
-          if (di * di + dj * dj <= r * r && x >= 0 && y >= 0 && x < bw && y < bh && o[y * bw + x]) { g[j * bw + i] = 1; break search; }
-        }
-      }
-      return g;
-    };
-    const filled = (o: Uint8Array) => o.reduce((m, v) => m + (v ? 0 : 1), 0);
-    let out = flood(0);
-    for (let r = 1; r <= 3 && filled(out) < 0.35 * bw * bh; r++) out = flood(r);
-    // Interior test below: no outside pixel on the 9 x 9 square's border around (i, j), all of it in the box.
-    // col[k]: an outside pixel in column i, rows j-4..j+4; row[k]: in row j, columns i-4..i+4 (where those fit)
-    const col = new Uint8Array(bw * bh), row = new Uint8Array(bw * bh);
-    for (let i = 0; i < bw; i++) for (let j = 4; j + 4 < bh; j++) { let a = 0; for (let d = -4; d <= 4; d++) a |= out[(j + d) * bw + i]; col[j * bw + i] = a; }
-    for (let j = 0; j < bh; j++) for (let i = 4; i + 4 < bw; i++) { let a = 0; for (let d = -4; d <= 4; d++) a |= out[j * bw + i + d]; row[j * bw + i] = a; }
-    for (let j = 1; j < bh - 1; j++) {
-      for (let i = 1; i < bw - 1; i++) {
-        if (out[j * bw + i]) continue;
-        const x = b.x0 + i - 1, y = b.y0 + j - 1;
-        if (ink[y * CW + x]) { inkV.push(dark(x, y)); inkC.push(at(x, y, 0) / bg[0], at(x, y, 1) / bg[1], at(x, y, 2) / bg[2], dark(x, y)); }
-        // Interior: 4 px from the outside in every direction.
-        const deep = j - 4 >= 0 && j + 4 < bh && i - 4 >= 0 && i + 4 < bw &&
-          !col[j * bw + i - 4] && !col[j * bw + i + 4] && !row[(j - 4) * bw + i] && !row[(j + 4) * bw + i];
-        if (deep) { sv[(j - 1) * (b.x1 - b.x0 + 1) + i - 1] = dark(x, y); }
-      }
+    const inkV: number[] = [];
+    for (let y = b.y0; y <= b.y1; y++) for (let x = b.x0; x <= b.x1; x++) {
+      if (ink[y * CW + x]) { inkV.push(dark(x, y)); inkC.push(at(x, y, 0) / bg[0], at(x, y, 1) / bg[1], at(x, y, 2) / bg[2], dark(x, y)); }
     }
-    // the filled shape, deskewed and resampled to the template grid
-    // opened (eroded then dilated, radius 2) so a thin smudge stub sticking out of the shape is cut off
-    // 5x5 erosion then 5x5 dilation, each as a row pass then a column pass (exact for a 0/1 mask; outside the box = 0)
-    const inside = new Uint8Array(bw * bh);
-    for (let j = 1; j < bh - 1; j++) for (let i = 1; i < bw - 1; i++) inside[j * bw + i] = out[j * bw + i] ? 0 : 1;
-    const pass = (src: Uint8Array, dx: number, dy: number, all: boolean) => {
-      const dst = new Uint8Array(bw * bh);
-      for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++) {
-        let v = all;
-        for (let d = -2; d <= 2; d++) {
-          const x = i + d * dx, y = j + d * dy, s = x >= 0 && y >= 0 && x < bw && y < bh && src[y * bw + x] === 1;
-          if (s !== all) { v = !all; break; }
-        }
-        dst[j * bw + i] = +v;
-      }
-      return dst;
-    };
-    const er = pass(pass(inside, 1, 0, true), 0, 1, true), dil = pass(pass(er, 1, 0, false), 0, 1, false);
-    const opened = (i: number, j: number) => i > 0 && j > 0 && i < bw - 1 && j < bh - 1 && inside[j * bw + i] === 1 && dil[j * bw + i] === 1;
-    const pts: Pt[] = [];
-    for (let j = 1; j < bh - 1; j++) for (let i = 1; i < bw - 1; i++) if (opened(i, j)) pts.push([i, j]);
-    const m = normalise(pts, opened);
     // the paper round the symbol: the frame 4 px outside its box, so a shadow on the card counts for both
     const paper: number[] = [];
     const x0 = Math.max(8, b.x0 - 4), x1 = Math.min(CW - 9, b.x1 + 4), y0 = Math.max(8, b.y0 - 4), y1 = Math.min(CH - 9, b.y1 + 4);
     for (let x = x0; x <= x1; x++) paper.push(dark(x, y0), dark(x, y1));
     for (let y = y0; y <= y1; y++) paper.push(dark(x0, y), dark(x1, y));
-    const sh: Shade = { w: b.x1 - b.x0 + 1, h: b.y1 - b.y0 + 1, v: sv, ink: inkV.length ? median(inkV) : 0.5, paper: median(paper) };
-    const tn = hasInterior(sh) ? tone(sh) : null;
-    if (tn) tones.push(tn);
-    const shape = shapeNearest(m);
-    score[shape] += 1 / real.length;
-    trace?.('symbol', { box: b, outside: out, bw, bh, shade: sh, mask: m, shape, tone: tn, shading: tn && shadeOf(tn) });
+    // inside: a strip through the symbol's middle, 0.8 of its length and 0.2 of its height, clear of a blurred outline
+    const mid: number[] = [], cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, w = b.x1 - b.x0, h = b.y1 - b.y0, [fx, fy] = w > h ? [0.4, 0.1] : [0.1, 0.4];
+    for (let y = Math.ceil(cy - fy * h); y <= cy + fy * h; y++) for (let x = Math.ceil(cx - fx * w); x <= cx + fx * w; x++) mid.push(soft(x, y));
+    // ink: the darkest quarter, because stripes counted as ink are paler than the outline
+    const tn = tone(median(mid), median(paper), inkV.length ? select(inkV, Math.floor(inkV.length / 4)) : 0.5);
+    tones.push(tn);
+    const e = misfit(soft, b);
+    e.forEach((v, s) => { off[s] += v; });
+    trace?.('symbol', { box: b, misfit: e, tone: tn, shading: shadeOf(tn) });
   }
-  // symbols too thin for an interior (under 20 px) do not vote; none at all: open
   const shading: [number, number, number] = [0, 0, 0];
   for (const v of tones) shading[shadeOf(v)] += 1 / tones.length;
-  if (!tones.length) shading[2] = 1;
   const checks = [fitN, countBlobs(ink), countLayout(card)];
-  // The counts disagree: the second read wins only when all of its counts agree.
-  if (!pale && checks.some((n) => n !== real.length)) {
-    const again = features(card, undefined, true);
-    if (again?.checks.every((n) => n === again.count)) return again;
-  }
-  return { count: real.length, shape: score, shading, tones, checks, colour: colourE(Float32Array.from(inkC)), cost: fit.cost };
+  return { count: real.length, shape: off.map((v) => 1 / v / off.reduce((t, u) => t + 1 / u, 0)) as [number, number, number], shading, tones, checks, colour: colourE(Float32Array.from(inkC)), cost: fit.cost };
 }
 
-// The card: the best-scoring value of each attribute.
+// the card's tone: the mean over its symbols
+const cardTone = (f: Features) => { const m = (k: 'tint' | 'level') => f.tones.reduce((s, t) => s + t[k], 0) / f.tones.length; return { tint: m('tint'), level: m('level') }; };
+
+// The card: the best-scoring value of each attribute; shading from the card's tone.
 export function classify(f: Features): Card {
   const top = (v: number[]) => v.indexOf(Math.max(...v)) as V;
-  return [(f.count - 1) as V, top(f.shape), top(f.shading), top(f.colour)];
+  return [(f.count - 1) as V, top(f.shape), shadeOf(cardTone(f)) as V, top(f.colour)];
 }
 
 // Confidence per attribute (ATTRS order), 0.5..1: a logistic of how far each feature is from the nearest
@@ -536,16 +458,16 @@ export function classify(f: Features): Card {
 const sure = (margin: number, scale: number) => 1 / (1 + Math.exp(-margin / scale));
 export function confidence(f: Features): [number, number, number, number] {
   const gap = (v: number[]) => { const [best, second] = [...v].sort((a, b) => b - a); return best - second; };
-  const mid = (k: 'tint' | 'level') => (f.tones.length ? median(f.tones.map((t) => t[k])) : k === 'tint' ? OPEN : SOLID);
+  const mid = cardTone(f);
   return [
     // number: the layout explains the ink, and the independent checks (count.ts) agree with the count: one disagreeing
     // gives 0.85 (under the 0.9 that marks a card to check, yet a clean fixture card where only the weak layout check
     // slips stays above 0.8), two or more 0.3
     Math.min(sure(12 - f.cost, 2), [1, 0.85, 0.3, 0.3][f.checks.filter((n) => n !== f.count).length]),
-    // shape: gap between the best and second-best share of symbols (symbols disagreeing = unsure)
+    // shape: gap between the best and second-best share (two drawings fitting alike = unsure)
     sure(gap(f.shape), 0.03),
-    // shading: symbols agree, and the card's tone (median over symbols) is clear of both cuts; no readable inside: a guess
-    Math.min(sure(gap(f.shading), 0.03), sure(Math.abs(mid('tint') - OPEN), 0.01), sure(Math.abs(mid('level') - SOLID), 0.05)),
+    // shading: symbols agree, and the card's tone (mean over symbols) is clear of both cuts
+    Math.min(sure(gap(f.shading), 0.03), sure(Math.abs(mid.tint - OPEN), 0.01), sure(Math.abs(mid.level - SOLID), 0.05)),
     // colour: gap between the best and second-best colour score
     sure(gap(f.colour), 0.03),
   ];

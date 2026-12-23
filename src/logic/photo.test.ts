@@ -90,9 +90,8 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
     for (const c of confidence(clean)) expect(c).toBeGreaterThan(0.99);
     expect(confidence({ ...clean, shape: [0.8, 0.8, 0.5] })[1]).toBeCloseTo(0.5);
     expect(confidence({ ...clean, colour: [0.5, 0.49, 0.01] })[3]).toBeLessThan(0.8);
-    expect(confidence({ ...clean, tones: [{ tint: 0.06, level: 0.15 }] })[2], 'between open and striped').toBeLessThan(0.7);
+    expect(confidence({ ...clean, tones: [{ tint: 0.05, level: 0.15 }] })[2], 'between open and striped').toBeLessThan(0.7);
     expect(confidence({ ...clean, tones: [{ tint: 0.5, level: 0.78 }] })[2], 'between striped and solid').toBeLessThan(0.7);
-    expect(confidence({ ...clean, tones: [] })[2], 'no readable inside').toBeCloseTo(0.5);
     expect(confidence({ ...clean, cost: 20 })[0]).toBeLessThan(0.05);
     expect(confidence({ ...clean, checks: [clean.count, clean.count, clean.count] })[0], 'checks agree').toBeGreaterThan(0.99);
     const other = clean.count === 1 ? 2 : 1;
@@ -141,6 +140,20 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
         for (let x = 0; x < 100; x++) {
           if ((99 - x) / 50 + (149 - y) / 50 < 1) for (let k = 0; k < 3; k++) c.data[(y * 100 + x) * 4 + k] *= 0.6;
         }
+      }
+      const f = features(flatten(c));
+      expect(f && classify(f), String(card)).toEqual(card);
+    }
+  });
+
+  it('reads striped symbols whose stripes a blur has melted together', () => {
+    const { img, truth } = scene({ seed: 5, cards: DECK.filter((c) => c[2] === 1), light: 0, noise: 0, rotate: 0, perspective: 0 });
+    for (const { card, corners: q } of truth) {
+      const c = upright(img, q), src = c.data.slice(), R = 3;
+      for (let y = R; y < 150 - R; y++) for (let x = R; x < 100 - R; x++) for (let k = 0; k < 3; k++) {
+        let t = 0;
+        for (let v = -R; v <= R; v++) for (let u = -R; u <= R; u++) t += src[((y + v) * 100 + x + u) * 4 + k];
+        c.data[(y * 100 + x) * 4 + k] = t / (2 * R + 1) ** 2;
       }
       const f = features(flatten(c));
       expect(f && classify(f), String(card)).toEqual(card);
