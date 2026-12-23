@@ -5,6 +5,7 @@ import { Icon, SetCard } from './CardSvg.tsx';
 import { reducedMotion, useMedia } from './media.ts';
 import { FilterRows, LABEL, ROW_ORDER } from './Selection.tsx';
 import { detectAt, detectedIds, readQuad, warp, type Detected, type Img } from '../logic/photo.ts';
+import { rate, SURE } from '../logic/confidence.ts';
 import { findCards } from '../logic/grow.ts';
 import { noRow } from '../logic/filter.ts';
 import { centre, dist, type Pt } from '../logic/geom.ts';
@@ -25,7 +26,7 @@ const inline = async (pixels: ImageData, s: Stream) => {
     await new Promise((r) => setTimeout(r)); // let each card paint
     s.onCard(i, (out[i] = readQuad(pixels, quad)));
   }
-  return out;
+  return rate(out);
 };
 const detect = (pixels: ImageData, s: Stream) =>
   new Promise<Detected[]>((done, fail) => {
@@ -35,7 +36,6 @@ const detect = (pixels: ImageData, s: Stream) =>
     } catch {
       return inline(pixels, s).then(done, fail);
     }
-    const out: Detected[] = [];
     let started = false; // a worker that fails before its first message falls back to inline
     const end = () => {
       clearTimeout(stop);
@@ -45,14 +45,14 @@ const detect = (pixels: ImageData, s: Stream) =>
       end();
       fail(new Error('timeout'));
     }, 60000);
-    w.onmessage = (e: MessageEvent<{ quads?: Pt[][]; i?: number; d?: Detected; done?: true }>) => {
+    w.onmessage = (e: MessageEvent<{ quads?: Pt[][]; i?: number; d?: Detected; done?: Detected[] }>) => {
       started = true;
       const m = e.data;
       if (m.quads) s.onQuads(m.quads);
-      else if (m.d && m.i !== undefined) s.onCard(m.i, (out[m.i] = m.d));
+      else if (m.d && m.i !== undefined) s.onCard(m.i, m.d);
       else if (m.done) {
         end();
-        done(out);
+        done(m.done);
       }
     };
     w.onerror = () => {
@@ -67,14 +67,14 @@ const NO_MATCH = ATTRS.map(() => [null, null, null]);
 type Found = Detected & { fixed?: boolean; checked?: boolean }; // fixed: corrected by the user; checked: confirmed as read
 type Draft = (number | null)[];
 
-const level = (c: number) => (c >= 0.9 ? 'ok' : c >= 0.7 ? 'warn' : 'error');
+const level = (c: number) => (c >= SURE ? 'ok' : c >= 0.7 ? 'warn' : 'error');
 const WORD = { ok: 'High', warn: 'Medium', error: 'Low' };
 const rating = (c: number) => WORD[level(c)];
 
 // Cards not yet checked or corrected.
 const toCheck = (d: Found) => !d.checked && !d.fixed;
 // Medium or low confidence in some attribute, and not checked or corrected by the user.
-const unsure = (d: Found) => toCheck(d) && !!d.conf && Math.min(...d.conf) < 0.9;
+const unsure = (d: Found) => toCheck(d) && !!d.conf && Math.min(...d.conf) < SURE;
 
 // Outlines in reading order: rows top to bottom (a row = centres within half a card height), left to right in a row.
 function readingOrder(found: Found[]) {
@@ -203,7 +203,7 @@ export default function PhotoPicker({ shot, epoch, onCards, onEdit, onToast, too
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
     const d = detectAt(shot.pixels, p.x, p.y, shot.found.map((f) => f.quad));
     if (!d) return onToast('No card there. Tap the middle of a card.');
-    const found = [...shot.found, d], next = up({ ...shot, found });
+    const found = rate([...shot.found, d]), next = up({ ...shot, found });
     const id = d.card && cardId(d.card);
     if (id !== null && !picked.has(id)) {
       onEdit(null, id, next);
@@ -221,14 +221,14 @@ export default function PhotoPicker({ shot, epoch, onCards, onEdit, onToast, too
   const save = () => {
     if (!shot || !edit || edit.draft.includes(null)) return;
     const to = edit.draft as unknown as Card;
-    const found = shot.found.map((d, i) => (i === edit.i ? { ...d, card: to, conf: null, fixed: true } : d));
+    const found = rate(shot.found.map((d, i) => (i === edit.i ? { ...d, card: to, conf: null, fixed: true } : d)));
     onEdit(dropped(shot.found[edit.i], found), cardId(to), up({ ...shot, found }));
     step(1, found);
   };
   // Not a card (glare, a box, a hand): drop the outline, and its card unless another outline reads it.
   const remove = () => {
     if (!shot || !edit) return;
-    const found = shot.found.filter((_, i) => i !== edit.i);
+    const found = rate(shot.found.filter((_, i) => i !== edit.i));
     onEdit(dropped(shot.found[edit.i], found), null, up({ ...shot, found }));
     onToast('Outline removed.', true);
     // the next card to check after this one in reading order; indices after the removed one shift down
@@ -318,7 +318,7 @@ export default function PhotoPicker({ shot, epoch, onCards, onEdit, onToast, too
     if (d.fixed) return 'Corrected by you';
     if (d.checked) return 'Checked by you';
     if (!d.card || !d.conf) return "Can't read it. Tap to set it.";
-    const weak = ROW_ORDER.filter((a) => d.conf![a] < 0.9).map((a) => LABEL[a].toLowerCase());
+    const weak = ROW_ORDER.filter((a) => d.conf![a] < SURE).map((a) => LABEL[a].toLowerCase());
     return weak.length ? `Unsure of ${weak.join(' and ')}` : 'All sure';
   };
 

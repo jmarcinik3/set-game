@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { scene, type SceneOpts } from './fixtures/scene.ts';
-import { classify, confidence, detectAt, detectCards, features, flatten, warp, type Img } from './photo.ts';
+import { rate, SURE } from './confidence.ts';
+import { classify, detectAt, detectCards, features, flatten, warp, type Features, type Img } from './photo.ts';
 import { outlines } from './outline.ts';
 import { ATTRS, DECK } from './set.ts';
 import { centre, dist, type Pt } from './geom.ts';
@@ -85,18 +86,25 @@ describe('photo pipeline on synthetic fixtures', { timeout: 120_000 }, () => {
     expect(classify(f)).toEqual(truth[0].card);
   });
 
-  it('confidence drops near a threshold, for a poor layout fit and a tone near a shading cut', () => {
-    const clean = { count: 2, shape: [0.95, 0.6, 0.55] as [number, number, number], shading: [1, 0, 0] as [number, number, number], colour: [0, 1, 0] as [number, number, number], cost: 2, tones: [{ tint: 0.9, level: 1.05 }], checks: [2, 2, 2] };
-    for (const c of confidence(clean)) expect(c).toBeGreaterThan(0.99);
-    expect(confidence({ ...clean, shape: [0.8, 0.8, 0.5] })[1]).toBeCloseTo(0.5);
-    expect(confidence({ ...clean, colour: [0.5, 0.49, 0.01] })[3]).toBeLessThan(0.8);
-    expect(confidence({ ...clean, tones: [{ tint: 0.05, level: 0.15 }] })[2], 'between open and striped').toBeLessThan(0.7);
-    expect(confidence({ ...clean, tones: [{ tint: 0.5, level: 0.78 }] })[2], 'between striped and solid').toBeLessThan(0.7);
-    expect(confidence({ ...clean, cost: 20 })[0]).toBeLessThan(0.05);
-    expect(confidence({ ...clean, checks: [clean.count, clean.count, clean.count] })[0], 'checks agree').toBeGreaterThan(0.99);
-    const other = clean.count === 1 ? 2 : 1;
-    expect(confidence({ ...clean, checks: [clean.count, clean.count, other] })[0], 'one check disagrees: to check').toBeLessThan(0.9);
-    expect(confidence({ ...clean, checks: [clean.count, other, other] })[0], 'two disagree').toBeLessThan(0.5);
+  it('confidence drops near a threshold, for a poor layout fit, an equal card and an odd tone for the photo', () => {
+    const clean: Features = { count: 2, misfits: [[0.6, 0.02, 0.4], [0.6, 0.02, 0.4]], tones: [{ tint: 0.15, level: 0.35 }, { tint: 0.15, level: 0.35 }], colour: [-9, 9, -9], strength: 1, checks: [2, 2, 2], costs: [30, 1, 30] };
+    const read = (f: Partial<Features>) => { const g = { ...clean, ...f }; return { quad: [], card: classify(g), conf: [0, 0, 0, 0], read: g }; };
+    const conf = (f: Partial<Features>) => rate([read(f)])[0].conf!;
+    const all = (tint: number, level: number) => [{ tint, level }, { tint, level }];
+    for (const c of conf({})) expect(c).toBeGreaterThan(SURE);
+    expect(conf({ misfits: [[0.1, 0.11, 0.5], [0.12, 0.1, 0.5]] })[1], 'two drawings fit alike').toBeLessThan(SURE);
+    expect(conf({ colour: [0.1, 0, -9] })[3], 'two colours alike').toBeLessThan(SURE);
+    expect(conf({ tones: all(0.046, 0.15) })[2], 'between open and striped').toBeLessThan(SURE);
+    expect(conf({ tones: all(0.4, 0.79) })[2], 'between striped and solid').toBeLessThan(SURE);
+    expect(conf({ costs: [12, 10, 10] })[0], 'two layouts fit alike').toBeLessThan(SURE);
+    expect(conf({ checks: [2, 2, 1] })[0], 'one check disagrees').toBeLessThan(conf({})[0]);
+    expect(conf({ checks: [2, 1, 1] })[0], 'two disagree').toBeLessThan(conf({ checks: [2, 2, 1] })[0]);
+    const other = read({ colour: [9, -9, -9] }), twin = rate([read({}), read({})])[0].conf!, alone = rate([read({}), other])[0].conf!;
+    expect(twin[2], 'equal card').toBeLessThan(alone[2]);
+    // a dim photo whose open cards are all a little tinted: one more such card read as striped is less sure than alone
+    const dim = Array.from({ length: 8 }, () => read({ tones: all(0.035, 0.12) })), odd = read({ tones: all(0.05, 0.13) });
+    expect(rate([odd, ...dim])[0].conf![2]).toBeLessThan(rate([odd])[0].conf![2]);
+    expect(rate([{ ...read({}), conf: null }])[0].conf, 'a corrected card stays without').toBeNull();
   });
   it('counts symbols joined by a smudge (grey dirt or smeared ink)', () => {
     const multi = DECK.filter((c) => c[0] > 0);

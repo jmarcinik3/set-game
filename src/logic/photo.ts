@@ -4,7 +4,8 @@ import { box, homography, pieces, solve, type Pt } from './geom.ts';
 import { outlines } from './outline.ts';
 import { findCards } from './grow.ts';
 import { misfit } from './shape.ts';
-import { OPEN, shadeOf, SOLID, tone } from './shading.ts';
+import { rate } from './confidence.ts';
+import { cardTone, shadeOf, tone } from './shading.ts';
 import { countBlobs, countLayout } from './count.ts';
 import { colourE } from './colour.ts';
 import { median, select } from './select.ts';
@@ -42,12 +43,12 @@ export function warp(img: Img, quad: readonly Pt[]): Img {
 
 export interface Features {
   count: number; // shapes found (vertical bands of ink)
-  shape: [number, number, number]; // how well each drawing fits all symbols together (misfit, shape.ts), shares of 1: diamond, oval, squiggle
-  shading: [number, number, number]; // share of symbols read as each shading by shadeOf (shading.ts): solid, striped, open
+  misfits: [number, number, number][]; // per symbol: how badly each drawing fits it (shape.ts): diamond, oval, squiggle
   tones: { tint: number; level: number }[]; // per symbol: its tone (shading.ts)
-  colour: [number, number, number]; // score per colour by colourE (colour.ts): red, green, purple
+  colour: number[]; // score per colour by colourE (colour.ts): red, green, purple
+  strength: number; // how much light the ink takes away (colour.ts): faint ink is hard to read
   checks: number[]; // independent counts (fit alone, blobs, layout fit on the crop): any disagreeing lowers the number confidence
-  cost: number; // how badly the layout fit explains the ink, in entries (0 = perfectly)
+  costs: number[]; // how badly the best layout of 1, 2 and 3 symbols explains the ink, in entries (0 = perfectly)
 }
 
 // Layout model: n symbols each h long along the layout axis, gaps of g, centred on the card shifted by d.
@@ -68,7 +69,7 @@ const GAP = 3; // cost per entry a gap is narrower than 3: splitting needs some 
 // axis (see holes). For each axis and count the
 // fit starts from the extent of the symbol entries (and from the runs of symbol entries when there are n runs) and
 // moves h, g, d one unit at a time while the cost drops: a few dozen evaluations, no bounds on the values.
-function fitLayout(span: number[][]): Fit | null {
+function fitLayout(span: number[][]): (Fit & { costs: number[] }) | null {
   const fits: Fit[] = [];
   // Across the layout axis the symbols form one solid block: the empty entries between the first and last symbol
   // entry of the other axis count against this axis (three stacked symbols are not one tall upright one).
@@ -128,7 +129,7 @@ function fitLayout(span: number[][]): Fit | null {
     }
   }
   if (!fits.length) return null;
-  return fits.reduce((a, b) => (b.cost < a.cost ? b : a));
+  return { ...fits.reduce((a, b) => (b.cost < a.cost ? b : a)), costs: [1, 2, 3].map((n) => Math.min(...fits.filter((f) => f.n === n).map((f) => f.cost))) };
 }
 
 // Least squares from the normal equations: AtA (n x n) and Atb accumulated by the caller; a singular column gets 0.
@@ -414,7 +415,7 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
   trace?.('layout', { ink: ink.slice(), spans, fitN, fit, bands: bands(fit), boxes: real });
   if (!real.length) return null;
 
-  const off: [number, number, number] = [0, 0, 0];
+  const misfits: [number, number, number][] = [];
   const tones: { tint: number; level: number }[] = [];
   const inkC: number[] = [];
   for (const b of real) {
@@ -422,69 +423,45 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
     for (let y = b.y0; y <= b.y1; y++) for (let x = b.x0; x <= b.x1; x++) {
       if (ink[y * CW + x]) { inkV.push(dark(x, y)); inkC.push(at(x, y, 0) / bg[0], at(x, y, 1) / bg[1], at(x, y, 2) / bg[2], dark(x, y)); }
     }
-    // the paper round the symbol: the frame 4 px outside its box, so a shadow on the card counts for both
-    const paper: number[] = [];
-    const x0 = Math.max(8, b.x0 - 4), x1 = Math.min(CW - 9, b.x1 + 4), y0 = Math.max(8, b.y0 - 4), y1 = Math.min(CH - 9, b.y1 + 4);
-    for (let x = x0; x <= x1; x++) paper.push(dark(x, y0), dark(x, y1));
-    for (let y = y0; y <= y1; y++) paper.push(dark(x0, y), dark(x1, y));
     // inside: a strip through the symbol's middle, 0.8 of its length and 0.2 of its height, clear of a blurred outline
     const mid: number[] = [], cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, w = b.x1 - b.x0, h = b.y1 - b.y0, [fx, fy] = w > h ? [0.4, 0.1] : [0.1, 0.4];
     for (let y = Math.ceil(cy - fy * h); y <= cy + fy * h; y++) for (let x = Math.ceil(cx - fx * w); x <= cx + fx * w; x++) mid.push(soft(x, y));
+    // the paper: 4 px outside both long sides, along 0.8 of the length, so a shadow on the card counts for both
+    const paper: number[] = [];
+    for (const side of [-1, 1]) for (let t = -0.4; t <= 0.4; t += 1 / Math.max(w, h)) {
+      const [x, y] = w > h ? [t * w, side * (h / 2 + 4)] : [side * (w / 2 + 4), t * h];
+      paper.push(soft(Math.round(cx + x), Math.round(cy + y)));
+    }
     // ink: the darkest quarter, because stripes counted as ink are paler than the outline
     const tn = tone(median(mid), median(paper), inkV.length ? select(inkV, Math.floor(inkV.length / 4)) : 0.5);
     tones.push(tn);
     const e = misfit(soft, b);
-    e.forEach((v, s) => { off[s] += v; });
+    misfits.push(e);
     trace?.('symbol', { box: b, misfit: e, tone: tn, shading: shadeOf(tn) });
   }
-  const shading: [number, number, number] = [0, 0, 0];
-  for (const v of tones) shading[shadeOf(v)] += 1 / tones.length;
   const checks = [fitN, countBlobs(ink), countLayout(card)];
-  return { count: real.length, shape: off.map((v) => 1 / v / off.reduce((t, u) => t + 1 / u, 0)) as [number, number, number], shading, tones, checks, colour: colourE(Float32Array.from(inkC)), cost: fit.cost };
+  return { count: real.length, misfits, tones, checks, ...colourE(Float32Array.from(inkC)), costs: fit.costs };
 }
 
-// the card's tone: the mean over its symbols
-const cardTone = (f: Features) => { const m = (k: 'tint' | 'level') => f.tones.reduce((s, t) => s + t[k], 0) / f.tones.length; return { tint: m('tint'), level: m('level') }; };
-
-// The card: the best-scoring value of each attribute; shading from the card's tone.
+// The card: the best-scoring value of each attribute; shape and shading from all its symbols together.
 export function classify(f: Features): Card {
   const top = (v: number[]) => v.indexOf(Math.max(...v)) as V;
-  return [(f.count - 1) as V, top(f.shape), shadeOf(cardTone(f)) as V, top(f.colour)];
-}
-
-// Confidence per attribute (ATTRS order), 0.5..1: a logistic of how far each feature is from the nearest
-// classify threshold (0.5 = on a threshold). A heuristic, not a calibrated probability; scales picked so clean
-// fixture cards read ~95-100% (see photo.test.ts).
-const sure = (margin: number, scale: number) => 1 / (1 + Math.exp(-margin / scale));
-export function confidence(f: Features): [number, number, number, number] {
-  const gap = (v: number[]) => { const [best, second] = [...v].sort((a, b) => b - a); return best - second; };
-  const mid = cardTone(f);
-  return [
-    // number: the layout explains the ink, and the independent checks (count.ts) agree with the count: one disagreeing
-    // gives 0.85 (under the 0.9 that marks a card to check, yet a clean fixture card where only the weak layout check
-    // slips stays above 0.8), two or more 0.3
-    Math.min(sure(12 - f.cost, 2), [1, 0.85, 0.3, 0.3][f.checks.filter((n) => n !== f.count).length]),
-    // shape: gap between the best and second-best share (two drawings fitting alike = unsure)
-    sure(gap(f.shape), 0.03),
-    // shading: symbols agree, and the card's tone (mean over symbols) is clear of both cuts
-    Math.min(sure(gap(f.shading), 0.03), sure(Math.abs(mid.tint - OPEN), 0.01), sure(Math.abs(mid.level - SOLID), 0.05)),
-    // colour: gap between the best and second-best colour score
-    sure(gap(f.colour), 0.03),
-  ];
+  return [(f.count - 1) as V, top([0, 1, 2].map((s) => -f.misfits.reduce((t, m) => t + m[s], 0))), shadeOf(cardTone(f.tones)) as V, top(f.colour)];
 }
 
 export interface Detected {
   quad: Pt[];
   card: Card | null; // null: found a card but could not read it
-  conf: [number, number, number, number] | null; // per attribute, with `card`
+  conf: number[] | null; // per attribute (ATTRS order), how likely it is right (confidence.ts), with `card`
+  read?: Features | null; // what was measured, to rate the cards of a photo together
 }
 
 export const readQuad = (img: Img, quad: Pt[]): Detected => {
   const f = features(flatten(warp(img, quad)));
-  return { quad, card: f && classify(f), conf: f && confidence(f) };
+  return rate([{ quad, card: f && classify(f), conf: f && [0, 0, 0, 0], read: f }])[0]; // rated alone, see `detectCards`
 };
 export function detectCards(img: Img): Detected[] {
-  return findCards(img).map((quad) => readQuad(img, quad));
+  return rate(findCards(img).map((quad) => readQuad(img, quad)));
 }
 // The card under (x, y) (image px) that detection missed, not overlapping `known` outlines; null if none found.
 export function detectAt(img: Img, x: number, y: number, known: Pt[][]): Detected | null {

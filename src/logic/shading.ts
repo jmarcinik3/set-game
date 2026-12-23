@@ -8,3 +8,5 @@ export const tone = (inside: number, paper: number, ink: number) => ({ tint: pap
 // Cuts set on 1620 labelled single-card pictures and 658 cards of our own photos, checked on 11,529 others
 export const OPEN = 0.045, SOLID = 0.8;
 export const shadeOf = ({ tint, level }: { tint: number; level: number }) => (level > SOLID ? 0 : tint > OPEN ? 1 : 2);
+// the card's tone: the mean over its symbols
+export const cardTone = (tones: { tint: number; level: number }[]) => { const m = (k: 'tint' | 'level') => tones.reduce((s, t) => s + t[k], 0) / tones.length; return { tint: m('tint'), level: m('level') }; };
