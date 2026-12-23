@@ -24,7 +24,7 @@ type Q = Pt[];
 type Card = { q: Q; score: number };
 const CW = 100, CH = 155; // a card on the plane (short side first)
 const PLANE: Q = box(CW, CH);
-const WORK = 800, CANNY_Q = 0.9, SIGMA = 1, ACC = 0.55, ACC3 = 0.4, TOL = 0.08, SNAPS = [2, 4, 6, 9, 12], SHIFT_SCALE = 0.5;
+const WORK = 800, CANNY_Q = 0.9, SIGMA = 1, ACC = 0.55, ACC3 = 0.4, LOOSE3 = 0.83, TOL = 0.08, SNAPS = [2, 4, 6, 9, 12], SHIFT_SCALE = 0.5;
 
 // a step of the run, for illustration (the demo page draws them)
 export type Step =
@@ -236,14 +236,15 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
   // photo aspect of a seed candidate: a steep shot squashes a card up to ~2.5:1
   const seedLike = (q: Q) => { const a = (side(q, 1) + side(q, 3)) / (side(q, 0) + side(q, 2)); return a > 1.2 && a < 2.8; };
 
-  // ---------- 2. seed: each candidate snapped at every distance in SNAPS, its best result that is card-shaped, bright and framed
+  // ---------- 2. seed: each candidate snapped at every distance in SNAPS, its best result that is card-shaped and framed.
+  // The seed is also bright; a card in deep shadow can be darker than the photo's median, and joins in the loose pass
   const seedCands: Card[] = [];
   for (const q0 of outlines(img).map(order).filter(seedLike)) {
-    const best = snapAll(q0, SNAPS).map(order).filter((q) => seedLike(q) && bright(q) && framed(q)).map((q) => ({ q, score: coverage(q).mean })).sort((a, b) => b.score - a.score)[0];
+    const best = snapAll(q0, SNAPS).map(order).filter((q) => seedLike(q) && framed(q)).map((q) => ({ q, score: coverage(q).mean })).sort((a, b) => b.score - a.score)[0];
     if (best) seedCands.push(best);
   }
   trace?.({ kind: 'seeds', cands: seedCands });
-  const seed = [...seedCands].sort((a, b) => b.score - a.score)[0];
+  const seed = seedCands.filter((c) => bright(c.q)).sort((a, b) => b.score - a.score)[0];
   trace?.({ kind: 'seed', q: seed?.q ?? null });
   const finish = (grown: Card[]) => {
     const quads = merge(grown).map((c) => c.q.map(([x, y]): Pt => [x / k, y / k]));
@@ -375,10 +376,11 @@ export function findCards(full: Img, trace?: (s: Step) => void): Q[] {
     cards.push(...add);
     refit();
   }
-  // cards off the grid (turned on their own, scattered): the seed candidates that lie on edges, over no found card
+  // cards off the grid (turned on their own, scattered): the seed candidates over no found card. The grid does not vouch for
+  // them, so 3 sides must lie clearly on edges (floor tiles reach 0.78, cards 0.87)
   const loose: Q[] = [];
   for (const c of seedCands) {
-    if (!onEdges(coverage(c.q).s) || clash(c.q, cards) || !areaOk(c.q)) continue; // areaOk: a strip of packaging, half a card
+    if (coverage(c.q).s.sort((x, y) => y - x)[2] < LOOSE3 || clash(c.q, cards) || !areaOk(c.q)) continue; // areaOk: a strip of packaging, half a card
     cards.push(c); loose.push(c.q);
   }
   trace?.({ kind: 'loose', added: loose });
