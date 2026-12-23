@@ -317,7 +317,7 @@ html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card
 
 /* previous / next card in the correction panel */
 .fix-pager { display: flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
-.fix-pager + h3 { flex: 1; }
+.fix-pager + h3 { order: 1; flex: 0 0 100%; } /* "Can't read this card" on its own line under the arrows and the x */
 .fix-pager span { text-align: center; font-variant-numeric: tabular-nums; } /* the arrows stay put as the number grows */
 /* thin black edge outside every outline (see the mask in PhotoPicker): 1px wider on each side, per outline width */
 .shot svg .edge { pointer-events: none; }
@@ -428,7 +428,7 @@ html { scrollbar-gutter: stable; } /* filtering shortens the page; keep the card
 /* correction panel: crop and preview left of the segment rows, side by side; the cards (2:3) as tall as the four rows
    (4 x 34px + 3 x 6px gap). The columns sit in the middle: spare width splits evenly, so the right edge doesn't look wider than the left */
 .fix-panel { --pv: calc((4 * 34px + 3 * 6px) * 2 / 3); display: grid; gap: 8px 14px; align-items: start; justify-content: center; grid-template-columns: auto auto 1fr; grid-template-areas: 'head head head' 'crop prev rows' 'act act act' 'hint hint hint'; }
-.fix-head { grid-area: head; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.fix-head { grid-area: head; contain: inline-size; /* a long heading wraps; it must not widen the columns below */ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
 .fix-panel > .filter-rows { grid-area: rows; }
 .fix-panel .fix-crop { grid-area: crop; }
 .fix-panel .fix-preview { grid-area: prev; }
