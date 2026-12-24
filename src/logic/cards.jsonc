@@ -1,0 +1,273 @@
+// Every limit and fitted value of the photo reader for SET cards (docs of the steps: the comments in the files named below).
+// Another game: copy this file, change the values and load it with `parseParams` (params.ts). Keep every key.
+// Comments must stand on their own line.
+{
+  // Sizes of one card
+  "card": {
+    // the straightened card, px; every px value under "read", "count" and "shape" is on this picture
+    "width": 100,
+    "height": 150,
+    // the card on the flat table plane (short, long side)
+    "plane": [100, 155]
+  },
+
+  // Finding the cards (grow.ts)
+  "find": {
+    // the photo is shrunk to this long side, px
+    "workSize": 800,
+    // Canny edges: blur (sigma, px), share of ridges below the strong ones, weak edges as a share of the strong limit
+    "blur": 1,
+    "edgeQuantile": 0.9,
+    "weakEdge": 0.5,
+
+    // Snapping: distances tried (px), largest turn of a side (whole degrees), half the share of the side that counts
+    "snaps": [2, 4, 6, 9, 12],
+    "snapTurn": 3,
+    "snapHalf": 0.4,
+    // a snapped outline of the wrong size is snapped once more over this distance, px
+    "resnap": 3,
+
+    // Outline on edges: share of a side left out at each end
+    "sideEnds": 0.1,
+    // the best 3 sides on average, and the weakest of them (the start value, then learned within `thirdRange`)
+    "sidesMean": 0.55,
+    "third": 0.4,
+    "thirdRange": [0.3, 0.6],
+    // the start value counts as this many cards; how far between chance and the cards' own share the limit lies
+    "thirdPrior": 2,
+    "thirdBetween": 0.45,
+    // the weakest of the best 3 sides for a card off the grid (floor tiles reach 0.78, cards 0.87)
+    "thirdLoose": 0.83,
+    // cards with this share of the median score teach the limit
+    "sureScore": 0.9,
+
+    // Brightness, 0 to 1: read on a ring this far inside the border, at these places along each side
+    "ringInset": 0.1,
+    "ringAt": [0.2, 0.4, 0.6, 0.8],
+    // a card may be this much darker than the found cards
+    "ringDrop": 0.1,
+    // framed: this much darker outside, at the brighter of two distances out, on this many sides
+    "frameStep": 0.08,
+    "frameOut": [0.06, 0.15],
+    "frameSides": 2,
+
+    // Shape: long side / short side of the first card in the photo
+    "seedRatio": [1.2, 2.8],
+    // size difference from the found cards on the plane; a corner off by `cornerScale` degrees counts as 1
+    "sizeTolerance": 0.08,
+    "cornerScale": 50,
+    // area in the photo against the nearest found card, and how far its side ratio may differ
+    "areaRatio": [0.65, 1.6],
+    "ratioTolerance": 0.25,
+    // share of a card that may lie on found cards
+    "overlap": 0.2,
+
+    // The flattened photo: a card's width as a share of its width in the photo, and the long side's range, px
+    "flatScale": 0.5,
+    "flatSize": [400, 1600],
+
+    // Checking against the cards read from the symbols: rows of symbols needed
+    "minRows": 2,
+    // shares of each other two outlines cover: touching, the same card (to learn the size), agreeing
+    "touch": 0.2,
+    "sameCard": 0.6,
+    "agree": 0.75,
+    // this many cards in common teach the card's size
+    "sizeCards": 3,
+    // on paper: at most this much darker than the found cards, and little ink on a ring at this share of the half size
+    "paperDrop": 0.15,
+    "inkRing": 0.85,
+    "inkShare": 0.12,
+    // moving a symbol card onto its border: distances (px), edge share needed, share it must keep
+    "symbolSnaps": [2, 4, 6],
+    "symbolEdges": 0.6,
+    "symbolKeep": 0.85
+  },
+
+  // The region detector: bright blobs (outline.ts)
+  "outline": {
+    // longest side the masks are made at, px
+    "workSize": 1600,
+    // card pixels are this much brighter (0-255) than the mean of a window reaching 1/window of the short side
+    "window": 6,
+    "maskStep": 10,
+    // the mask is cut along edges at least this strong, and stronger than this share of the photo
+    "edgeMin": 30,
+    "edgeQuantile": 0.9,
+    // px taken off the blobs to part touching cards
+    "erode": 2,
+    // smallest blob: px, and share of the photo
+    "minPx": 150,
+    "minShare": 0.001,
+    // side lines: part of the side used, distance of its points (px), distance kept after the first fit (px)
+    "sidePart": [0.15, 0.85],
+    "sideNear": 3,
+    "sideFit": 1.5,
+    // a corner that moves more than this share of the short side drops the lines
+    "cornerMove": 0.15,
+    // a blob that looks like one card: share of its rectangle, long / short side, white share
+    "fill": 0.85,
+    "ratio": [1.2, 2],
+    "white": 0.55,
+    // score: full from this white share; spread of the size (log)
+    "whiteFull": 0.6,
+    "sizeSpread": 0.5,
+    "minScore": 0.3,
+    "overlap": 0.3,
+    // a tap: lowest score; else grown from the brightest pixel within 1/tapNear of the short side over pixels this bright,
+    // up to this many cards, with at most this long / short side
+    "tapScore": 0.05,
+    "tapNear": 60,
+    "tapBright": 0.75,
+    "tapCards": 3,
+    "tapRatio": 2.2
+  },
+
+  // Cards from their symbols alone (symbols.ts)
+  "symbols": {
+    // symbol length in units of card.plane, and its length / width
+    "length": 68,
+    "ratio": 2.05,
+    // most symbols on one card
+    "perCard": 3,
+    // paper: brightest pixels above this share, in tiles of 1/tiles of the long side; darker than it by this is ink
+    "tiles": 16,
+    "paperQuantile": 0.8,
+    "ink": 0.22,
+    // a symbol: smallest share of the photo, long / short side
+    "minShare": 0.0006,
+    "ratioRange": [1.15, 4.5],
+    // symbols needed to find the tilt
+    "minSymbols": 4,
+    // a shape that fills less of its rectangle is a diamond
+    "diamondFill": 0.68,
+    // two symbols of one card: difference in area (log) and fill, distance in symbol sizes
+    "pairArea": 0.35,
+    "pairFill": 0.12,
+    "pairApart": 1.3,
+    // tilt search: spreads of turn, length, width, length / width and pair direction; limits of tilt, shear and stretch
+    "spread": { "turn": 0.08, "length": 0.08, "width": 0.12, "ratio": 0.15, "pair": 0.08 },
+    "limits": [0.85, 1.5, 1.3],
+    // rows: width difference (log), shift along the symbol (lengths), distance across it (widths), turn (sine)
+    "rowWidth": 0.4,
+    "rowShift": 0.25,
+    "rowApart": [1, 1.65],
+    "rowTurn": 0.3
+  },
+
+  // Reading the straightened card (photo.ts), px unless noted
+  "read": {
+    // evening out the light: border left out, and paper is at least this share of the fitted white
+    "lightBorder": 4,
+    "paperCut": 0.9,
+    // the band that gives the card's white: from and to this far inside the border
+    "whiteBand": [6, 12],
+    // symbols lie this far inside the card (across, down)
+    "margin": [10, 12],
+    // glare: cell size, and the share of a cell below its white
+    "glareCell": 20,
+    "glareQuantile": 0.9,
+    // ink: this much darker than the mean around it (reach, border left out)
+    "inkStep": 0.05,
+    "inkReach": 10,
+    "inkBorder": 8,
+    // blobs smaller than this both ways are noise
+    "minBlob": 20,
+    // a row or column belongs to a symbol when its ink spans this much
+    "minSpan": 15,
+    // shortest symbol
+    "minSymbol": 8,
+    // layout: most symbols, symbol length / width, cost of another ratio, smallest gap, cost of a smaller one
+    "maxCount": 3,
+    "symbolRatio": 2,
+    "ratioCost": 12,
+    "minGap": 3,
+    "gapCost": 3,
+    // the search starts with gaps of this share of a symbol
+    "startGap": 0.2,
+    // narrow tips reach past the symbol's band by this share of its height
+    "tip": 0.25,
+    // inside tone: half the strip's length and height, as shares of the symbol
+    "insideHalf": [0.4, 0.1],
+    // paper beside the symbol: half the line's length (share), distance outside
+    "paperHalf": 0.4,
+    "paperOut": 4,
+    // ink tone: the darkest share of the ink
+    "inkDarkest": 0.25
+  },
+
+  // Extra counts that only lower the number's confidence (count.ts), px
+  "count": {
+    // smallest blob (area), and the overlap that makes two blobs one symbol
+    "minBlob": 60,
+    "blobOverlap": 0.5,
+    // left out at the sides and ends
+    "sides": 15,
+    "ends": 8,
+    // symbol heights tried, and distance between symbols in heights
+    "heights": [22, 46],
+    "pitch": 1.25
+  },
+
+  // Comparing a symbol with the drawings (shape.ts), px of the grid
+  "shape": {
+    "grid": [32, 20],
+    // the grid reaches past the symbol: 1 = just the symbol
+    "room": 1.4,
+    // outline and blur widths (2 x sigma squared), steepness of the inside's border
+    "outline": 2,
+    "blur": 8,
+    "inside": 2.5
+  },
+
+  // Shading from the tone (shading.ts): cuts set on 1620 labelled single-card pictures and 658 cards of our own photos
+  "shading": {
+    // inside darker than the paper by this: striped, else open
+    "open": 0.045,
+    // inside this near the ink's tone: solid
+    "solid": 0.8,
+    // the ink counts as at least this dark
+    "minInk": 0.05
+  },
+
+  // Colour from the ink's absorbance (colour.ts)
+  "colour": {
+    "darkest": 0.25,
+    // least light left, and what is added to the total absorbance
+    "minLight": 0.02,
+    "base": 0.05,
+    // score = bias + red share + green share, for red, green, purple (fitted on 2275 labelled cards)
+    "scores": [[9, -38, 4], [7, 17, -37], [-16, 21, 33]]
+  },
+
+  // Confidence (confidence.ts), fitted on 31,025 readings of labelled cards
+  "confidence": {
+    // below `sure` a card is marked to check; below `fair` its confidence is Low
+    "sure": 0.98,
+    "fair": 0.7,
+    // bias, the attribute's own margins, then quality, checks that disagree, equal card in the photo
+    "weights": {
+      // checks count among its margins
+      "number": [5.41, 0.0185, -3.01, -5.53, 1.24, -1.84, -0.748, -20.8, -0.512],
+      "shape": [0.123, 5.54, 1.35, -3.75, -0.0822, 1.93, -0.278, -0.487],
+      // last: log chance in this photo
+      "shading": [1.99, 1.27, 1.51, 1.81, -1.03, -0.147, -12.9, -0.361, -1.55, 2.14],
+      "colour": [1.21, 1.62, 1.6, -0.916, -0.121, 2.8, -0.197, 1.38]
+    },
+    // largest margin that counts, and how steeply two equal readings pull the chance down to 0.5
+    "maxMargin": { "number": 25, "shape": 12, "shading": 1.5, "colour": 12 },
+    "tie": { "number": 3, "shape": 20, "shading": 40, "colour": 3 },
+    // caps: layout cost, distance to the solid cut, smallest tint and chance
+    "maxCost": 60,
+    "maxLevelMargin": 0.4,
+    "minTint": 0.004,
+    "minChance": 0.001,
+    // usual tones per shading (solid, striped, open): mean of x and y (`spot`), then var x, covariance, var y
+    "tones": [[0.877, 0.979, 0.0152, 0.00404, 0.00235], [0.391, 0.348, 0.00299, -0.000986, 0.0144], [0.176, 0.0904, 0.00103, 0.00157, 0.0137]],
+    // the usual tones count as much as this many cards of the photo
+    "prior": 6,
+    // x = square root of the tint plus this; y = the level up to this
+    "tintShift": 0.03,
+    "maxLevel": 1.3
+  }
+}

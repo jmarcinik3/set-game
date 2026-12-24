@@ -9,6 +9,7 @@ import { cardTone, shadeOf, tone } from './shading.ts';
 import { countBlobs, countLayout } from './count.ts';
 import { colourE } from './colour.ts';
 import { median, select } from './select.ts';
+import type { Params } from './params.ts';
 
 export interface Img {
   width: number;
@@ -16,11 +17,8 @@ export interface Img {
   data: Uint8ClampedArray; // RGBA
 }
 
-export const CW = 100; // canonical card size, same units as the SetCard viewBox
-export const CH = 150;
-
-// The card inside `quad`, warped to CW x CH (bilinear).
-export function warp(img: Img, quad: readonly Pt[]): Img {
+// The card inside `quad`, warped to the canonical card size `par.card` (CW x CH, same units as the SetCard viewBox; bilinear).
+export function warp(img: Img, quad: readonly Pt[], { card: { width: CW, height: CH } }: Params): Img {
   const H = homography(box(CW, CH), quad);
   const data = new Uint8ClampedArray(CW * CH * 4), src = img.data, W = img.width;
   for (let y = 0; y < CH; y++) {
@@ -55,11 +53,11 @@ export interface Features {
 // axis 0: stacked down the card (fit to rows); axis 1: side by side (fit to columns). Whole card units.
 // cost: how badly the fit explains the profile, in entries (see fitLayout).
 interface Fit { axis: 0 | 1; n: number; h: number; g: number; d: number; cost: number }
-const AXES = [{ lo: 12, hi: CH - 12, mid: CH / 2 }, { lo: 10, hi: CW - 10, mid: CW / 2 }];
-const bands = ({ axis, n, h, g, d }: Pick<Fit, 'axis' | 'n' | 'h' | 'g' | 'd'>) =>
+const axes = ({ card: { width: CW, height: CH }, read: { margin: [mx, my] } }: Params) => [{ lo: my, hi: CH - my, mid: CH / 2 }, { lo: mx, hi: CW - mx, mid: CW / 2 }];
+const bands = ({ axis, n, h, g, d }: Pick<Fit, 'axis' | 'n' | 'h' | 'g' | 'd'>, AXES: ReturnType<typeof axes>) =>
   Array.from({ length: n }, (_, i) => { const c = AXES[axis].mid + d + (i - (n - 1) / 2) * (h + g); return [Math.round(c - h / 2), Math.round(c + h / 2)]; });
-const ASPECT = 12; // cost per (log2 of how far a symbol is from twice as long across the axis as along it)^2
-const GAP = 3; // cost per entry a gap is narrower than 3: splitting needs some empty space to see
+// ratioCost: cost per (log2 of how far a symbol is from twice as long across the axis as along it)^2
+// gapCost: cost per entry a gap is narrower than 3: splitting needs some empty space to see
 
 // Fit a layout to one card from its ink extent per row (span[0]) and per column (span[1]). An entry with span >= 15 is
 // a symbol entry. cost = symbol entries outside every band (each weighted span / typical span, so a gap through the
@@ -69,18 +67,19 @@ const GAP = 3; // cost per entry a gap is narrower than 3: splitting needs some 
 // axis (see holes). For each axis and count the
 // fit starts from the extent of the symbol entries (and from the runs of symbol entries when there are n runs) and
 // moves h, g, d one unit at a time while the cost drops: a few dozen evaluations, no bounds on the values.
-function fitLayout(span: number[][]): (Fit & { costs: number[] }) | null {
+function fitLayout(span: number[][], par: Params): (Fit & { costs: number[] }) | null {
+  const AXES = axes(par), R = par.read, counts = Array.from({ length: R.maxCount }, (_, i) => i + 1);
   const fits: Fit[] = [];
   // Across the layout axis the symbols form one solid block: the empty entries between the first and last symbol
   // entry of the other axis count against this axis (three stacked symbols are not one tall upright one).
   const holes = span.map((sp, a) => {
-    const t = sp.map((v, i) => i >= AXES[a].lo && i < AXES[a].hi && v >= 15);
+    const t = sp.map((v, i) => i >= AXES[a].lo && i < AXES[a].hi && v >= R.minSpan);
     const first = t.indexOf(true), last = t.lastIndexOf(true);
     return first < 0 ? 0 : t.slice(first, last + 1).filter((x) => !x).length;
   });
   for (const axis of [0, 1] as const) {
     const { lo, hi, mid } = AXES[axis], sp = span[axis];
-    const on = (t: number) => t >= lo && t < hi && sp[t] >= 15;
+    const on = (t: number) => t >= lo && t < hi && sp[t] >= R.minSpan;
     const spans = sp.filter((_, t) => on(t));
     if (!spans.length) continue;
     const W = median(spans);
@@ -90,11 +89,11 @@ function fitLayout(span: number[][]): (Fit & { costs: number[] }) | null {
     const cost = (n: number, h: number, g: number, d: number) => {
       if (h < 1 || g < 0) return Infinity;
       let inside = 0, inWide = 0, inWeight = 0;
-      for (const [b0, b1] of bands({ axis, n, h, g, d })) {
+      for (const [b0, b1] of bands({ axis, n, h, g, d }, AXES)) {
         const a = Math.max(0, b0), b = Math.min(sp.length, b1);
         if (b > a) { inside += b - a; inWide += pre[b] - pre[a]; inWeight += wpre[b] - wpre[a]; }
       }
-      return holes[1 - axis] + total - inWeight + inside - inWide + ASPECT * Math.log2(W / (2 * h)) ** 2 + (n - 1) * GAP * Math.max(0, 3 - g);
+      return holes[1 - axis] + total - inWeight + inside - inWide + R.ratioCost * Math.log2(W / (R.symbolRatio * h)) ** 2 + (n - 1) * R.gapCost * Math.max(0, R.minGap - g);
     };
     // runs of symbol entries, and the extent from the first to the last one
     const runs: [number, number][] = [];
@@ -105,9 +104,9 @@ function fitLayout(span: number[][]): (Fit & { costs: number[] }) | null {
       else runs.push([t, t + 1]);
     }
     const A = runs[0][0], B = runs[runs.length - 1][1], E = B - A;
-    for (let n = 1; n <= 3; n++) {
-      const h0 = Math.round(E / (n + 0.2 * (n - 1)));
-      const starts: [number, number, number][] = [[h0, n === 1 ? 0 : Math.round(0.2 * h0), Math.round((A + B) / 2 - mid)]];
+    for (const n of counts) {
+      const h0 = Math.round(E / (n + R.startGap * (n - 1)));
+      const starts: [number, number, number][] = [[h0, n === 1 ? 0 : Math.round(R.startGap * h0), Math.round((A + B) / 2 - mid)]];
       if (runs.length === n && n > 1) {
         const h1 = Math.round(runs.reduce((m, r) => m + r[1] - r[0], 0) / n);
         starts.push([h1, Math.max(0, Math.round((E - n * h1) / (n - 1))), Math.round((A + B) / 2 - mid)]);
@@ -129,7 +128,7 @@ function fitLayout(span: number[][]): (Fit & { costs: number[] }) | null {
     }
   }
   if (!fits.length) return null;
-  return { ...fits.reduce((a, b) => (b.cost < a.cost ? b : a)), costs: [1, 2, 3].map((n) => Math.min(...fits.filter((f) => f.n === n).map((f) => f.cost))) };
+  return { ...fits.reduce((a, b) => (b.cost < a.cost ? b : a)), costs: counts.map((n) => Math.min(...fits.filter((f) => f.n === n).map((f) => f.cost))) };
 }
 
 // Least squares from the normal equations: AtA (n x n) and Atb accumulated by the caller; a singular column gets 0.
@@ -137,9 +136,9 @@ const lsq = (AtA: number[][], Atb: number[]) => solve(AtA.map((r, i) => [...r, A
 
 // The card's brightness: a light direction (linear, the smooth terms) plus one round spot of light or shade: a Gaussian
 // at (cx, cy), radius exp(ls), with a linear strength (in the coefficients). Coordinates: u across, v down, in card
-// widths (v scaled 1.5 so the spot is round on the card), centre 0.
+// widths (v scaled by the card's ratio so the spot is round on the card), centre 0.
 type Spot = { cx: number; cy: number; ls: number };
-const UV = (x: number, y: number) => [x / CW - 0.5, (y / CH - 0.5) * 1.5];
+const UV = (x: number, y: number, { width: CW, height: CH }: Params['card']) => [x / CW - 0.5, (y / CH - 0.5) * (CH / CW)];
 // the spot's value at (u, v), and with its derivatives by its 3 parameters (into `out`)
 type SpotFn = { value: (u: number, v: number) => number; grad: (u: number, v: number, out: Float64Array) => number };
 function spotFn(p: Spot): SpotFn {
@@ -155,8 +154,6 @@ function spotFn(p: Spot): SpotFn {
 }
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const moved = (p: Spot, q: number[]): Spot => ({ cx: clamp(p.cx + q[0], -1, 1), cy: clamp(p.cy + q[1], -1.5, 1.5), ls: clamp(p.ls + q[2], Math.log(0.05), Math.log(1.5)) });
-
-const smooth = (x: number, y: number) => [1, x / CW - 0.5, y / CH - 0.5];
 
 type Pt3 = { b: number; t: number[]; uv: number[] };
 // the model at one point: smooth terms then the spot's value, times the coefficients
@@ -226,18 +223,24 @@ function fitSpot(pts: Pt3[], c0: number[]): Spot {
 }
 
 // per-pixel smooth terms (they depend only on the position)
-const SMOOTH = Float64Array.from(Array.from({ length: CW * CH }, (_, i) => smooth(i % CW, Math.floor(i / CW))).flat());
+const terms = new Map<Params['card'], Float64Array>();
+function smooth(card: Params['card']): Float64Array {
+  const { width: CW, height: CH } = card;
+  let t = terms.get(card);
+  if (!t) terms.set(card, (t = Float64Array.from(Array.from({ length: CW * CH }, (_, i) => [1, (i % CW) / CW - 0.5, Math.floor(i / CW) / CH - 0.5]).flat())));
+  return t;
+}
 
 // Brightness of the bare card across a canonical card (see warp), as above, fitted to the paper
 // only. Ink is dropped by refitting to the pixels no darker than 0.9x the fit, 4 times; the spot is fitted once
 // (after 2 refits, on every 6th pixel) and only its strength refitted after. Returns per-pixel white
 // (luminance) and the paper mask.
-function whiteField(card: Img): { white: Float32Array; paper: Uint8Array } {
-  const N = CW * CH, lum = new Float32Array(N), paper = new Uint8Array(N);
+function whiteField(card: Img, par: Params): { white: Float32Array; paper: Uint8Array } {
+  const { width: CW, height: CH } = par.card, N = CW * CH, lum = new Float32Array(N), paper = new Uint8Array(N);
   for (let i = 0; i < N; i++) lum[i] = (card.data[i * 4] + card.data[i * 4 + 1] + card.data[i * 4 + 2]) / 3;
-  const M = 4; // skip the edge: the rounded corners and the table show there
+  const M = par.read.lightBorder; // skip the edge: the rounded corners and the table show there
   for (let y = M; y < CH - M; y++) for (let x = M; x < CW - M; x++) paper[y * CW + x] = 1;
-  const T = SMOOTH, ns = T.length / N;
+  const T = smooth(par.card), ns = T.length / N;
   // the basis at each pixel: the smooth terms T, then the spot's value P (once it is fitted), read in that order
   let P: Float64Array | null = null, nb = ns;
   const value = (i: number) => {
@@ -269,11 +272,11 @@ function whiteField(card: Img): { white: Float32Array; paper: Uint8Array } {
       const pts: Pt3[] = [];
       for (let y = M; y < CH - M; y += 6) for (let x = M; x < CW - M; x += 6) {
         const i = y * CW + x;
-        if (paper[i]) pts.push({ b: lum[i], t: [...T.subarray(i * ns, i * ns + ns)], uv: UV(x, y) });
+        if (paper[i]) pts.push({ b: lum[i], t: [...T.subarray(i * ns, i * ns + ns)], uv: UV(x, y, par.card) });
       }
       if (pts.length >= 20) {
         const { value } = spotFn(fitSpot(pts, c));
-        P = Float64Array.from({ length: N }, (_, i) => { const x = i % CW, [u, v] = UV(x, (i - x) / CW); return value(u, v); });
+        P = Float64Array.from({ length: N }, (_, i) => { const x = i % CW, [u, v] = UV(x, (i - x) / CW, par.card); return value(u, v); });
         nb = ns + 1;
       }
     }
@@ -283,7 +286,7 @@ function whiteField(card: Img): { white: Float32Array; paper: Uint8Array } {
     if (it === 4) break;
     for (let y = M; y < CH - M; y++) for (let x = M; x < CW - M; x++) {
       const i = y * CW + x;
-      paper[i] = lum[i] >= 0.9 * value(i) ? 1 : 0;
+      paper[i] = lum[i] >= par.read.paperCut * value(i) ? 1 : 0;
     }
   }
   const white = new Float32Array(N);
@@ -293,8 +296,8 @@ function whiteField(card: Img): { white: Float32Array; paper: Uint8Array } {
 
 // The card with its brightness gradient removed: each pixel divided by the fitted white, scaled back to the
 // paper's median white so the colour cast and overall level stay for features().
-export function flatten(card: Img): Img {
-  const { white, paper } = whiteField(card);
+export function flatten(card: Img, par: Params): Img {
+  const { width: CW, height: CH } = par.card, { white, paper } = whiteField(card, par);
   let nw = 0;
   for (let i = 0; i < white.length; i++) nw += paper[i];
   const w = new Float32Array(nw);
@@ -306,29 +309,30 @@ export function flatten(card: Img): Img {
 
 // Measurements of a canonical card (see warp), or null when there is no readable ink.
 // trace (debug, e.g. a steps page): called with each intermediate result; it must not change them
-export function features(card: Img, trace?: (step: string, data: Record<string, unknown>) => void): Features | null {
+export function features(card: Img, par: Params, trace?: (step: string, data: Record<string, unknown>) => void): Features | null {
+  const { width: CW, height: CH } = par.card, R = par.read, AXES = axes(par);
   const at = (x: number, y: number, k: number) => card.data[(y * CW + x) * 4 + k];
   // Card white from a band just inside the edge: cancels lighting and colour cast.
-  const band: [number[], number[], number[]] = [[], [], []];
-  for (let y = 6; y < CH - 6; y++) {
-    for (let x = 6; x < CW - 6; x++) {
-      if (x > 12 && x < CW - 13 && y > 12 && y < CH - 13) continue;
+  const band: [number[], number[], number[]] = [[], [], []], [B0, B1] = R.whiteBand;
+  for (let y = B0; y < CH - B0; y++) {
+    for (let x = B0; x < CW - B0; x++) {
+      if (x > B1 && x < CW - B1 - 1 && y > B1 && y < CH - B1 - 1) continue;
       for (let k = 0; k < 3; k++) band[k].push(at(x, y, k));
     }
   }
   const bg = band.map(median);
-  const X0 = 10, X1 = CW - 10, Y0 = 12, Y1 = CH - 12;
+  const [X0, Y0] = R.margin, X1 = CW - X0, Y1 = CH - Y0;
   // darkest channel relative to the card white: 1 = card white, 0 = black
   const rawA = new Float64Array(CW * CH); // computed once per pixel, read many times
   for (let i = 0; i < CW * CH; i++) rawA[i] = Math.min(card.data[i * 4] / bg[0], card.data[i * 4 + 1] / bg[1], card.data[i * 4 + 2] / bg[2]);
   const raw = (x: number, y: number) => rawA[y * CW + x];
   // Glare lights part of a card and its ink with it. Local white = the 90th percentile per 20 px cell, maxed over the
   // 3x3 neighbouring cells (so a solid symbol never becomes "white"), interpolated; only brighter than the band counts.
-  const G = 20, gw = Math.ceil(CW / G), gh = Math.ceil(CH / G);
+  const G = R.glareCell, gw = Math.ceil(CW / G), gh = Math.ceil(CH / G);
   const cell = Array.from({ length: gw * gh }, (_, i) => {
     const cx = i % gw, cy = (i - cx) / gw, v: number[] = [];
     for (let y = cy * G; y < Math.min(CH, cy * G + G); y++) for (let x = cx * G; x < Math.min(CW, cx * G + G); x++) v.push(raw(x, y));
-    return select(v, Math.floor(v.length * 0.9));
+    return select(v, Math.floor(v.length * R.glareQuantile));
   });
   const lit = cell.map((_, i) => {
     const cx = i % gw, cy = (i - cx) / gw;
@@ -357,16 +361,16 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
   trace?.('white', { bg, raw: rawA, gain });
   // Ink: 0.05 darker than the mean of the 21 x 21 px around it (a summed-area table), so faint, glared and strong ink are
   // all found in one read. The middle of a solid symbol is as dark as its surroundings and stays empty: only outlines count.
-  const M0 = 8, M1X = CW - 8, M1Y = CH - 8, sum = new Float64Array((CW + 1) * (CH + 1)); // the card's border is left out
+  const M0 = R.inkBorder, M1X = CW - M0, M1Y = CH - M0, far = R.inkReach, sum = new Float64Array((CW + 1) * (CH + 1)); // the card's border is left out
   for (let y = M0; y < M1Y; y++) for (let x = M0, t = 0; x < M1X; x++) { t += dark(x, y); sum[(y + 1) * (CW + 1) + x + 1] = sum[y * (CW + 1) + x + 1] + t; }
   const around = (x: number, y: number) => {
-    const x0 = Math.max(M0, x - 10), x1 = Math.min(M1X, x + 11), y0 = Math.max(M0, y - 10) * (CW + 1), y1 = Math.min(M1Y, y + 11) * (CW + 1);
+    const x0 = Math.max(M0, x - far), x1 = Math.min(M1X, x + far + 1), y0 = Math.max(M0, y - far) * (CW + 1), y1 = Math.min(M1Y, y + far + 1) * (CW + 1);
     return (sum[y1 + x1] - sum[y0 + x1] - sum[y1 + x0] + sum[y0 + x0]) / ((x1 - x0) * (y1 - y0) / (CW + 1));
   };
   const ink = new Uint8Array(CW * CH);
   for (let y = Y0; y < Y1; y++) {
     for (let x = X0; x < X1; x++) {
-      if (dark(x, y) < around(x, y) - 0.05) ink[y * CW + x] = 1;
+      if (dark(x, y) < around(x, y) - R.inkStep) ink[y * CW + x] = 1;
     }
   }
   trace?.('ink', { ink: ink.slice() });
@@ -375,7 +379,7 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
   // blobs that touch a side but never reach the card's middle line: symbols are centred, so that is a shadow's corner.
   for (const { px, x0, x1, y0, y1 } of pieces(ink, CW, CH)) {
     const shadow = (x0 === X0 && x1 < CW / 2) || (x1 === X1 - 1 && x0 > CW / 2);
-    if (shadow || Math.max(x1 - x0, y1 - y0) < 20) for (const p of px) ink[p] = 0;
+    if (shadow || Math.max(x1 - x0, y1 - y0) < R.minBlob) for (const p of px) ink[p] = 0;
   }
   trace?.('blobs', { ink: ink.slice() });
 
@@ -392,27 +396,27 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
   }
   const lo = [left, top], hi = [right, bottom];
   const spans = lo.map((l, a) => l.map((v, t) => hi[a][t] - v));
-  const fit = fitLayout(spans);
+  const fit = fitLayout(spans, par);
   if (!fit) return null;
   const fitN = fit.n;
   // Each symbol: the symbol entries in its band, then the narrow tips (diamond points,
   // squiggle ends) up to a quarter symbol past the band and never past the middle of a gap: a smudge would join it.
   const { lo: A0, hi: A1 } = AXES[fit.axis], [l, h] = [lo[fit.axis], hi[fit.axis]];
   const real: { x0: number; x1: number; y0: number; y1: number }[] = [];
-  for (const [b0, b1] of bands(fit)) {
+  for (const [b0, b1] of bands(fit, AXES)) {
     let s0 = Infinity, s1 = -1, c0 = Infinity, c1 = -1;
     for (let t = Math.max(A0, b0); t < Math.min(A1, b1); t++) {
-      if (h[t] - l[t] < 15) continue;
+      if (h[t] - l[t] < R.minSpan) continue;
       s0 = Math.min(s0, t); s1 = Math.max(s1, t); c0 = Math.min(c0, l[t]); c1 = Math.max(c1, h[t]);
     }
     if (s1 < 0) continue;
-    const tip = Math.max(1, Math.min(Math.round(fit.h / 4), fit.n > 1 ? Math.floor(fit.g / 2) : Infinity));
+    const tip = Math.max(1, Math.min(Math.round(fit.h * R.tip), fit.n > 1 ? Math.floor(fit.g / 2) : Infinity));
     while (s0 > Math.max(A0, b0 - tip) && h[s0 - 1] >= 0) s0--;
     while (s1 < Math.min(A1 - 1, b1 + tip - 1) && h[s1 + 1] >= 0) s1++;
-    if (s1 - s0 < 8) continue;
+    if (s1 - s0 < R.minSymbol) continue;
     real.push(fit.axis === 0 ? { x0: c0, x1: c1, y0: s0, y1: s1 } : { x0: s0, x1: s1, y0: c0, y1: c1 });
   }
-  trace?.('layout', { ink: ink.slice(), spans, fitN, fit, bands: bands(fit), boxes: real });
+  trace?.('layout', { ink: ink.slice(), spans, fitN, fit, bands: bands(fit, AXES), boxes: real });
   if (!real.length) return null;
 
   const misfits: [number, number, number][] = [];
@@ -424,29 +428,29 @@ export function features(card: Img, trace?: (step: string, data: Record<string, 
       if (ink[y * CW + x]) { inkV.push(dark(x, y)); inkC.push(at(x, y, 0) / bg[0], at(x, y, 1) / bg[1], at(x, y, 2) / bg[2], dark(x, y)); }
     }
     // inside: a strip through the symbol's middle, 0.8 of its length and 0.2 of its height, clear of a blurred outline
-    const mid: number[] = [], cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, w = b.x1 - b.x0, h = b.y1 - b.y0, [fx, fy] = w > h ? [0.4, 0.1] : [0.1, 0.4];
+    const mid: number[] = [], cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, w = b.x1 - b.x0, h = b.y1 - b.y0, [along, across] = R.insideHalf, [fx, fy] = w > h ? [along, across] : [across, along];
     for (let y = Math.ceil(cy - fy * h); y <= cy + fy * h; y++) for (let x = Math.ceil(cx - fx * w); x <= cx + fx * w; x++) mid.push(soft(x, y));
     // the paper: 4 px outside both long sides, along 0.8 of the length, so a shadow on the card counts for both
     const paper: number[] = [];
-    for (const side of [-1, 1]) for (let t = -0.4; t <= 0.4; t += 1 / Math.max(w, h)) {
-      const [x, y] = w > h ? [t * w, side * (h / 2 + 4)] : [side * (w / 2 + 4), t * h];
+    for (const side of [-1, 1]) for (let t = -R.paperHalf; t <= R.paperHalf; t += 1 / Math.max(w, h)) {
+      const [x, y] = w > h ? [t * w, side * (h / 2 + R.paperOut)] : [side * (w / 2 + R.paperOut), t * h];
       paper.push(soft(Math.round(cx + x), Math.round(cy + y)));
     }
     // ink: the darkest quarter, because stripes counted as ink are paler than the outline
-    const tn = tone(median(mid), median(paper), inkV.length ? select(inkV, Math.floor(inkV.length / 4)) : 0.5);
+    const tn = tone(median(mid), median(paper), inkV.length ? select(inkV, Math.floor(inkV.length * R.inkDarkest)) : 0.5, par.shading);
     tones.push(tn);
-    const e = misfit(soft, b);
+    const e = misfit(soft, b, par.shape);
     misfits.push(e);
-    trace?.('symbol', { box: b, misfit: e, tone: tn, shading: shadeOf(tn) });
+    trace?.('symbol', { box: b, misfit: e, tone: tn, shading: shadeOf(tn, par.shading) });
   }
-  const checks = [fitN, countBlobs(ink), countLayout(card)];
-  return { count: real.length, misfits, tones, checks, ...colourE(Float32Array.from(inkC)), costs: fit.costs };
+  const checks = [fitN, countBlobs(ink, par), countLayout(card, par)];
+  return { count: real.length, misfits, tones, checks, ...colourE(Float32Array.from(inkC), par.colour), costs: fit.costs };
 }
 
 // The card: the best-scoring value of each attribute; shape and shading from all its symbols together.
-export function classify(f: Features): Card {
+export function classify(f: Features, par: Params): Card {
   const top = (v: number[]) => v.indexOf(Math.max(...v)) as V;
-  return [(f.count - 1) as V, top([0, 1, 2].map((s) => -f.misfits.reduce((t, m) => t + m[s], 0))), shadeOf(cardTone(f.tones)) as V, top(f.colour)];
+  return [(f.count - 1) as V, top([0, 1, 2].map((s) => -f.misfits.reduce((t, m) => t + m[s], 0))), shadeOf(cardTone(f.tones), par.shading) as V, top(f.colour)];
 }
 
 export interface Detected {
@@ -456,17 +460,17 @@ export interface Detected {
   read?: Features | null; // what was measured, to rate the cards of a photo together
 }
 
-export const readQuad = (img: Img, quad: Pt[]): Detected => {
-  const f = features(flatten(warp(img, quad)));
-  return rate([{ quad, card: f && classify(f), conf: f && [0, 0, 0, 0], read: f }])[0]; // rated alone, see `detectCards`
+export const readQuad = (img: Img, quad: Pt[], par: Params): Detected => {
+  const f = features(flatten(warp(img, quad, par), par), par);
+  return rate([{ quad, card: f && classify(f, par), conf: f && [0, 0, 0, 0], read: f }], par)[0]; // rated alone, see `detectCards`
 };
-export function detectCards(img: Img): Detected[] {
-  return rate(findCards(img).map((quad) => readQuad(img, quad)));
+export function detectCards(img: Img, par: Params): Detected[] {
+  return rate(findCards(img, par).map((quad) => readQuad(img, quad, par)), par);
 }
 // The card under (x, y) (image px) that detection missed, not overlapping `known` outlines; null if none found.
-export function detectAt(img: Img, x: number, y: number, known: Pt[][]): Detected | null {
-  const [quad] = outlines(img, { p: [x, y], known });
-  return quad ? readQuad(img, quad) : null;
+export function detectAt(img: Img, x: number, y: number, known: Pt[][], par: Params): Detected | null {
+  const [quad] = outlines(img, par.outline, { p: [x, y], known });
+  return quad ? readQuad(img, quad, par) : null;
 }
 
 export const detectedIds = (found: readonly Detected[]) => [...new Set(found.flatMap((d) => (d.card ? [cardId(d.card)] : [])))];

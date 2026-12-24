@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { findCards } from './grow.ts';
 import { outlines } from './outline.ts';
+import { CARDS } from './params.ts';
 import { area } from './geom.ts';
 import type { Img } from './photo.ts';
 
@@ -17,7 +18,7 @@ const mk = (w: number, h: number, f: (x: number, y: number) => number): Img => {
 describe('outlines', () => {
   it('returns no zero-area quad for a 1 px line (a blob with no area)', () => {
     const img = mk(400, 300, (x, y) => (y === 150 && x > 50 && x < 260 ? 255 : 0));
-    for (const q of outlines(img)) {
+    for (const q of outlines(img, CARDS.outline)) {
       expect(q.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y))).toBe(true);
       expect(area(q)).toBeGreaterThan(0);
     }
@@ -37,7 +38,7 @@ describe('findCards on degenerate photos', () => {
   ];
   for (const [name, img] of cases) {
     it(`${name}: returns finite quads`, () => {
-      const quads = findCards(img);
+      const quads = findCards(img, CARDS);
       for (const q of quads) expect(q.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y))).toBe(true);
     });
   }
@@ -48,7 +49,7 @@ describe('findCards on a white table (no card borders)', () => {
   const at: [number, number, number][] = [0, 1, 2].flatMap((r) => [0, 1, 2, 3].map((c): [number, number, number] => [115 + c * 130, 110 + r * 185, ((r * 4 + c) % 3) + 1]));
   const img = mk(620, 590, (x, y) => (at.some(([cx, cy, n]) => Array.from({ length: n }, (_, i) => cy + (i - (n - 1) / 2) * 42).some((sy) => { const d = Math.hypot((x - cx) / 34, (y - sy) / 16.5); return d <= 1 && d > 0.8; })) ? 60 : 245));
   it('finds every card from its symbols, at card size', () => {
-    const quads = findCards(img);
+    const quads = findCards(img, CARDS);
     expect(quads.length).toBe(at.length);
     for (const [cx, cy] of at) {
       const q = quads.find((k) => Math.hypot(k.reduce((s, p) => s + p[0], 0) / 4 - cx, k.reduce((s, p) => s + p[1], 0) / 4 - cy) < 8);

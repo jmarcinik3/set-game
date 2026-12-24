@@ -7,10 +7,9 @@
 // Score per candidate: mostly white, typical size.
 // Consensus: best score first, skipping candidates that overlap one already taken.
 import { area, centre, convexHull, dist, inQuad, minAreaRect, share, type Pt } from './geom.ts';
+import type { Params } from './params.ts';
 import type { Img } from './photo.ts';
 import { median, select } from './select.ts';
-const WORK = 1600; // longest side the masks are made at, px
-const ERODE = 2; // px
 
 interface Cand {
   quad: Pt[];
@@ -43,7 +42,7 @@ const distSeg = (p: Pt, a: Pt, b: Pt) => {
 };
 
 // Refine a rectangle by fitting a line to the boundary points of each side (middle 70% only: corners are rounded).
-function lineQuad(rect: Pt[], edge: Pt[]): Pt[] | null {
+function lineQuad(rect: Pt[], edge: Pt[], par: Params['outline']): Pt[] | null {
   // each point's distance to the 4 sides, and its nearest side (computed once, not once per side)
   const away = new Float64Array(edge.length * 4), nearest = new Uint8Array(edge.length);
   edge.forEach((p, i) => {
@@ -56,14 +55,14 @@ function lineQuad(rect: Pt[], edge: Pt[]): Pt[] | null {
     const len = dist(a, b);
     let pts = edge.filter((p, i) => {
       // only the outer boundary: symbol outlines inside the card are boundary pixels too
-      if (away[i * 4 + k] > 3 || nearest[i] !== k) return false;
+      if (away[i * 4 + k] > par.sideNear || nearest[i] !== k) return false;
       const t = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / (len * len);
-      return t > 0.15 && t < 0.85;
+      return t > par.sidePart[0] && t < par.sidePart[1];
     });
     let l = fitLine(pts);
     for (let it = 0; it < 2 && l; it++) {
       const L = l;
-      pts = pts.filter(([x, y]) => Math.abs((x - L.p[0]) * -L.d[1] + (y - L.p[1]) * L.d[0]) < 1.5);
+      pts = pts.filter(([x, y]) => Math.abs((x - L.p[0]) * -L.d[1] + (y - L.p[1]) * L.d[0]) < par.sideFit);
       l = fitLine(pts) ?? l;
     }
     return l;
@@ -73,15 +72,15 @@ function lineQuad(rect: Pt[], edge: Pt[]): Pt[] | null {
   if (q.some((p) => !p)) return null;
   const side = Math.min(...rect.map((a, k) => dist(a, rect[(k + 1) % 4])));
   // a corner that moved far means a side fit went wrong: keep the rectangle
-  if (q.some((p, k) => dist(p!, rect[k]) > 0.15 * side)) return null;
+  if (q.some((p, k) => dist(p!, rect[k]) > par.cornerMove * side)) return null;
   return q as Pt[];
 }
 
 // `at`: only the card under that point (image px), for a click on a missed card: the best candidate containing it
 // that is not already one of `known`, with a low score bar; else the bright region grown from the point. [] if none.
 // `cardArea`: the known card size (photo px), from the photo's found cards.
-export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { cardArea: number }): Pt[][] {
-  const f = Math.max(1, Math.ceil(Math.max(img.width, img.height) / WORK));
+export function outlines(img: Img, par: Params['outline'], at?: { p: Pt; known: Pt[][] }, found?: { cardArea: number }): Pt[][] {
+  const f = Math.max(1, Math.ceil(Math.max(img.width, img.height) / par.workSize));
   const w = Math.floor(img.width / f), h = Math.floor(img.height / f), N = w * h;
   const lo = new Float32Array(N), data = img.data, IW = img.width;
   for (let y = 0; y < h; y++) {
@@ -101,7 +100,7 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
   // local mask: min(R,G,B) above the mean of a large window + 10
   const local = (() => {
     // box mean via an integral image, window about a third of the short side
-    const R = Math.max(8, Math.round(Math.min(w, h) / 6));
+    const R = Math.max(8, Math.round(Math.min(w, h) / par.window));
     const S = new Float64Array((w + 1) * (h + 1));
     for (let y = 0; y < h; y++) {
       let row = 0;
@@ -112,7 +111,7 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
       for (let x = 0; x < w; x++) {
         const x0 = Math.max(0, x - R), x1 = Math.min(w, x + R + 1), y0 = Math.max(0, y - R), y1 = Math.min(h, y + R + 1);
         const s = S[y1 * (w + 1) + x1] - S[y0 * (w + 1) + x1] - S[y1 * (w + 1) + x0] + S[y0 * (w + 1) + x0];
-        m[y * w + x] = +(lo[y * w + x] > s / ((x1 - x0) * (y1 - y0)) + 10);
+        m[y * w + x] = +(lo[y * w + x] > s / ((x1 - x0) * (y1 - y0)) + par.maskStep);
       }
     }
     return m;
@@ -133,7 +132,7 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
   }
   const mag = (i: number) => Math.fround(Math.hypot(gxs[i], gys[i]) / 4);
   // the 90th percentile of mag: it lies within EPS of the estimate's; below the candidates' range all mag are smaller
-  const k = Math.floor(N * 0.9), a = select(est, k), lo0 = (a * (1 - EPS)) / (1 + EPS), hi0 = (a * (1 + EPS)) / (1 - EPS);
+  const k = Math.floor(N * par.edgeQuantile), a = select(est, k), lo0 = (a * (1 - EPS)) / (1 + EPS), hi0 = (a * (1 + EPS)) / (1 - EPS);
   const near: number[] = [];
   let below = 0;
   for (let i = 0; i < N; i++) {
@@ -143,7 +142,7 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
   let p90: number;
   if (k - below >= 0 && k - below < near.length) p90 = select(near, k - below);
   else { const all = new Float32Array(N); for (let i = 0; i < N; i++) all[i] = mag(i); p90 = select(all, k); } // cannot happen; kept exact anyway
-  const et = Math.max(30, p90);
+  const et = Math.max(par.edgeMin, p90);
   const cut = new Uint8Array(N);
   for (let i = 0; i < N; i++) {
     const e = est[i];
@@ -155,10 +154,10 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
     for (let y = 1; y < h - 1; y++) for (let x = 1, i = y * w + 1; x < w - 1; x++, i++) b[i] = a[i] && a[i - 1] && a[i + 1] && a[i - w] && a[i + w] ? 1 : 0;
     return b;
   };
-  const erode = (m: Uint8Array) => { for (let i = 0; i < ERODE; i++) m = erode1(m); return m; };
-  const masks: [Uint8Array, number][] = [[local, 0], [cut, 0], [erode(local), ERODE], [erode(cut), ERODE]]; // and how far each was shrunk
+  const erode = (m: Uint8Array) => { for (let i = 0; i < par.erode; i++) m = erode1(m); return m; };
+  const masks: [Uint8Array, number][] = [[local, 0], [cut, 0], [erode(local), par.erode], [erode(cut), par.erode]]; // and how far each was shrunk
 
-  const minSize = Math.max(150, 0.001 * N);
+  const minSize = Math.max(par.minPx, par.minShare * N);
   // components of a mask: pixel lists
   const comps = (m: Uint8Array) => {
     const seen = new Uint8Array(N), out: number[][] = [];
@@ -198,14 +197,14 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
     const hull = convexHull(outer);
     const rect = minAreaRect(hull);
     let quad = rect.corners.map((rc) => hull.reduce((m, p) => (dist(p, rc) < dist(m, rc) ? p : m)));
-    quad = lineQuad(rect.corners, edge) ?? quad;
+    quad = lineQuad(rect.corners, edge, par) ?? quad;
     const [a, b, c] = rect.corners;
     const sides = [dist(a, b), dist(b, c)];
     if (sides[0] > sides[1]) quad = [...quad.slice(1), quad[0]];
     const hullArea = area(hull);
     return { quad, fill: hullArea / rect.area, aspect: Math.max(...sides) / Math.min(...sides), white: hullArea ? px.length / hullArea : 0 }; // no area: a 1 px line
   };
-  const looksCard = (s: ReturnType<typeof shape>) => s.fill >= 0.85 && s.aspect >= 1.2 && s.aspect <= 2 && s.white >= 0.55;
+  const looksCard = (s: ReturnType<typeof shape>) => s.fill >= par.fill && s.aspect >= par.ratio[0] && s.aspect <= par.ratio[1] && s.white >= par.white;
 
   // typical card area: median of the blobs that look like one card, over all masks
   const blobs = masks.map(([m, r]) => comps(m).map((px) => ({ px, s: shape(px), r })));
@@ -221,7 +220,7 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
       size += per * r;
     }
     // mostly white, typical size
-    const score = Math.min(1, s.white / 0.6) ** 2 * (cardArea ? Math.exp(-((Math.log(size / cardArea) / 0.5) ** 2)) : 1);
+    const score = Math.min(1, s.white / par.whiteFull) ** 2 * (cardArea ? Math.exp(-((Math.log(size / cardArea) / par.sizeSpread) ** 2)) : 1);
     return { quad: s.quad.map(([x, y]): Pt => [x * f, y * f]), score, aspect: s.aspect };
   };
   for (const list of blobs) for (const { px, s, r } of list) cands.push(add(px, s, r));
@@ -229,18 +228,18 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
   // consensus: best first; skip a candidate whose area is 30%+ inside one already taken (or that contains one)
   cands.sort((a, b) => b.score - a.score);
   const taken: Cand[] = [];
-  const overlaps = (a: Pt[], b: Pt[]) => share(a, b, 5) > 0.3 || share(b, a, 5) > 0.3;
+  const overlaps = (a: Pt[], b: Pt[]) => share(a, b, 5) > par.overlap || share(b, a, 5) > par.overlap;
   if (at) {
     const [px0, py0] = at.p, clash = (q: Pt[]) => at.known.some((k) => overlaps(q, k));
-    const hit = cands.find((c) => c.score >= 0.05 && inQuad(c.quad, px0, py0) && !clash(c.quad));
+    const hit = cands.find((c) => c.score >= par.tapScore && inQuad(c.quad, px0, py0) && !clash(c.quad));
     if (hit) return [hit.quad];
     // fallback: grow from the click over pixels at least 0.75x the brightest min(R,G,B) near it (card white, so a
     // click on a symbol still starts on paper), capped at 3 typical cards
     const cx = Math.min(w - 1, Math.max(0, Math.floor(px0 / f))), cy = Math.min(h - 1, Math.max(0, Math.floor(py0 / f)));
     let seed = cy * w + cx;
-    const r = Math.max(3, Math.round(Math.min(w, h) / 60));
+    const r = Math.max(3, Math.round(Math.min(w, h) / par.tapNear));
     for (let y = Math.max(0, cy - r); y <= Math.min(h - 1, cy + r); y++) for (let x = Math.max(0, cx - r); x <= Math.min(w - 1, cx + r); x++) if (lo[y * w + x] > lo[seed]) seed = y * w + x;
-    const t = 0.75 * lo[seed], cap = cardArea ? 3 * cardArea : N / 4, seen = new Uint8Array(N), px: number[] = [], st = [seed];
+    const t = par.tapBright * lo[seed], cap = cardArea ? par.tapCards * cardArea : N / 4, seen = new Uint8Array(N), px: number[] = [], st = [seed];
     seen[seed] = 1;
     while (st.length && px.length <= cap) {
       const q = st.pop()!;
@@ -250,10 +249,10 @@ export function outlines(img: Img, at?: { p: Pt; known: Pt[][] }, found?: { card
     }
     if (px.length > cap || px.length < minSize / 2) return [];
     const c = add(px, shape(px));
-    return c.aspect <= 2.2 && !clash(c.quad) ? [c.quad] : [];
+    return c.aspect <= par.tapRatio && !clash(c.quad) ? [c.quad] : [];
   }
   for (const c of cands) {
-    if (c.score < 0.3) break;
+    if (c.score < par.minScore) break;
     if (!taken.some((t) => overlaps(c.quad, t.quad))) taken.push(c);
   }
   return taken.map((c) => c.quad);

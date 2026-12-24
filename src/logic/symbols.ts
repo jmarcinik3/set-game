@@ -2,21 +2,20 @@
 // is the same size and about 2:1, so the symbols of a photo teach the table's perspective: the one that makes them all alike.
 import { apply, area, box, centre, convexHull, dist, homography, mapAll, minAreaRect, pieces, type Mat3, type Pt } from './geom.ts';
 import { median, select } from './select.ts';
+import type { Params } from './params.ts';
 import type { Img } from './photo.ts';
 
 type Q = Pt[];
-const SL = 68, CARD: [number, number] = [100, 155]; // plane units: symbol length, card
-export const INK = 0.22; // depth above this is ink
 
 // darkness of the darkest channel against the paper near it (0 paper, 1 black): paper = the mean colour of the brightest
 // fifth of the 3x3 tiles around
-export function inkDepth(img: Img): Float32Array {
-  const { width: W, height: H, data: d } = img, T = Math.max(8, Math.round(Math.max(W, H) / 16)), tw = Math.ceil(W / T), th = Math.ceil(H / T);
+export function inkDepth(img: Img, par: Params['symbols']): Float32Array {
+  const { width: W, height: H, data: d } = img, T = Math.max(8, Math.round(Math.max(W, H) / par.tiles)), tw = Math.ceil(W / T), th = Math.ceil(H / T);
   const paper: number[][] = [];
   for (let ty = 0; ty < th; ty++) for (let tx = 0; tx < tw; tx++) {
     const px: number[] = [];
     for (let y = Math.max(0, (ty - 1) * T); y < Math.min(H, (ty + 2) * T); y += 2) for (let x = Math.max(0, (tx - 1) * T); x < Math.min(W, (tx + 2) * T); x += 2) px.push((y * W + x) * 4);
-    const L = px.map((i) => d[i] + d[i + 1] + d[i + 2]), cut = select(L, Math.floor(L.length * 0.8)), s = [0, 0, 0]; let n = 0;
+    const L = px.map((i) => d[i] + d[i + 1] + d[i + 2]), cut = select(L, Math.floor(L.length * par.paperQuantile)), s = [0, 0, 0]; let n = 0;
     px.forEach((i, k) => { if (L[k] >= cut) { n++; for (let c = 0; c < 3; c++) s[c] += d[i + c]; } });
     paper.push(s.map((v) => Math.max(1, v / n)));
   }
@@ -30,7 +29,7 @@ export function inkDepth(img: Img): Float32Array {
 }
 
 interface Sym { hull: Pt[]; c: Pt; a: number; fill: number }
-function blobs(mask: Uint8Array, W: number, H: number): Sym[] {
+function blobs(mask: Uint8Array, W: number, H: number, minShare: number): Sym[] {
   const out: Sym[] = [];
   for (const { px, x0, x1, y0, y1 } of pieces(mask, W, H)) {
     if (!x0 || !y0 || x1 === W - 1 || y1 === H - 1) continue; // cut off by the photo's edge
@@ -38,7 +37,7 @@ function blobs(mask: Uint8Array, W: number, H: number): Sym[] {
     for (const p of px) { const x = p % W, y = (p - x) / W, e = row.get(y); if (!e) row.set(y, [x, x]); else { e[0] = Math.min(e[0], x); e[1] = Math.max(e[1], x); } }
     const pts: Pt[] = []; for (const [y, [a, b]] of row) pts.push([a, y], [b + 1, y], [a, y + 1], [b + 1, y + 1]);
     const hull = convexHull(pts), r = minAreaRect(hull);
-    if (r.area < 0.0006 * W * H) continue;
+    if (r.area < minShare * W * H) continue;
     const a = area(hull);
     out.push({ hull, c: centre(r.corners), a, fill: a / r.area });
   }
@@ -47,13 +46,13 @@ function blobs(mask: Uint8Array, W: number, H: number): Sym[] {
 
 // one symbol seen through H: centre, long axis turn, length, width. The long axis is that of the tightest
 // rectangle, or for a diamond (fills about half of it) the outline's principal axis: its tightest rectangle lies along a side
-const seen = (H: Mat3, s: Sym) => {
+const seen = (H: Mat3, s: Sym, diamondFill: number) => {
   const h = mapAll(H, s.hull);
   let A = 0, mx = 0, my = 0, xx = 0, xy = 0, yy = 0; // area moments of the hull polygon
   for (let i = 0; i < h.length; i++) { const [a, b] = h[i], [c, d] = h[(i + 1) % h.length], k = a * d - c * b; A += k / 2; mx += (k * (a + c)) / 6; my += (k * (b + d)) / 6; xx += (k * (a * a + a * c + c * c)) / 12; yy += (k * (b * b + b * d + d * d)) / 12; xy += (k * (2 * a * b + a * d + c * b + 2 * c * d)) / 24; }
   mx /= A; my /= A;
   const m = minAreaRect(convexHull(h)), q = m.corners, e0 = [q[1][0] - q[0][0], q[1][1] - q[0][1]], e1 = [q[2][0] - q[1][0], q[2][1] - q[1][1]], e = Math.hypot(e0[0], e0[1]) > Math.hypot(e1[0], e1[1]) ? e0 : e1;
-  const t = Math.abs(A) > 0.68 * m.area ? Math.atan2(e[1], e[0]) : 0.5 * Math.atan2(2 * (xy / A - mx * my), xx / A - mx * mx - (yy / A - my * my)), cs = Math.cos(t), sn = Math.sin(t);
+  const t = Math.abs(A) > diamondFill * m.area ? Math.atan2(e[1], e[0]) : 0.5 * Math.atan2(2 * (xy / A - mx * my), xx / A - mx * mx - (yy / A - my * my)), cs = Math.cos(t), sn = Math.sin(t);
   let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
   for (const [x, y] of h) { const a = (x - mx) * cs + (y - my) * sn, b = (y - my) * cs - (x - mx) * sn; a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, b); b1 = Math.max(b1, b); }
   const u = (a0 + a1) / 2, v = (b0 + b1) / 2;
@@ -62,13 +61,14 @@ const seen = (H: Mat3, s: Sym) => {
 
 // `cards`: one per row of symbols; `size`: the same with another card size (plane units, short x long side); `H`: photo to plane
 interface SymbolRead { cards: Q[]; size: (short: number, long: number) => Q[]; H: Mat3 | null; rows: number }
-export function symbolCards(img: Img, depth: Float32Array): SymbolRead {
+export function symbolCards(img: Img, depth: Float32Array, { symbols: par, card }: Params): SymbolRead {
+  const SL = par.length;
   const { width: W, height: Hh } = img, none: SymbolRead = { cards: [], size: () => [], H: null, rows: 0 };
   const m = new Uint8Array(W * Hh), m2 = new Uint8Array(W * Hh);
-  for (let i = 0; i < W * Hh; i++) m[i] = +(depth[i] > INK);
+  for (let i = 0; i < W * Hh; i++) m[i] = +(depth[i] > par.ink);
   for (let y = 1; y < Hh - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x; m2[i] = m[i] | m[i - 1] | m[i + 1] | m[i - W] | m[i + W]; } // close 1 px gaps in thin outlines
-  const syms = blobs(m2, W, Hh).filter((s) => { const r = minAreaRect(s.hull), q = r.corners, a = dist(q[0], q[1]), b = dist(q[1], q[2]); return Math.max(a, b) / Math.min(a, b) > 1.15 && Math.max(a, b) / Math.min(a, b) < 4.5; });
-  if (syms.length < 4) return none;
+  const syms = blobs(m2, W, Hh, par.minShare).filter((s) => { const r = minAreaRect(s.hull), q = r.corners, a = dist(q[0], q[1]), b = dist(q[1], q[2]); return Math.max(a, b) / Math.min(a, b) > par.ratioRange[0] && Math.max(a, b) / Math.min(a, b) < par.ratioRange[1]; });
+  if (syms.length < par.minSymbols) return none;
   // the plane: H = perspective (g, h) after stretch and shear (p, q), about the photo centre. Cost: how unlike the symbols are
   const K = Math.max(W, Hh) / 2, view = ([g, h, p, q]: number[]): Mat3 => { // image -> plane
     const cx = W / 2, cy = Hh / 2; // x' = (x-cx)/K ...; w = 1 + g x' + h y'; u = (x' + p y') / w; v = q' y' / w
@@ -77,15 +77,15 @@ export function symbolCards(img: Img, depth: Float32Array): SymbolRead {
   };
   // symbols of one card stack straight across their long axis: each symbol and its nearest alike one, 1 to 2 widths off
   const pairs: [number, number][] = [];
-  syms.forEach((a, i) => { let bj = -1, bd = Infinity; syms.forEach((b, j) => { const d = dist(a.c, b.c); if (j !== i && Math.abs(Math.log(a.a / b.a)) < 0.35 && Math.abs(a.fill - b.fill) < 0.12 && d < bd) { bd = d; bj = j; } }); if (bj >= 0 && bd < 1.3 * Math.sqrt(a.a * 2)) pairs.push([i, bj]); });
+  syms.forEach((a, i) => { let bj = -1, bd = Infinity; syms.forEach((b, j) => { const d = dist(a.c, b.c); if (j !== i && Math.abs(Math.log(a.a / b.a)) < par.pairArea && Math.abs(a.fill - b.fill) < par.pairFill && d < bd) { bd = d; bj = j; } }); if (bj >= 0 && bd < par.pairApart * Math.sqrt(a.a * 2)) pairs.push([i, bj]); });
   const cost = (v: number[]) => {
-    if (Math.abs(v[0]) + Math.abs(v[1]) > 0.85 || Math.abs(v[2]) > 1.5 || Math.abs(v[3]) > 1.3) return 1e3;
-    const H = view(v), r = syms.map((s) => seen(H, s)), l = r.map((x) => Math.log(x.l)), w = r.map((x) => Math.log(x.w)), ml = median(l), mw = median(w);
+    if (Math.abs(v[0]) + Math.abs(v[1]) > par.limits[0] || Math.abs(v[2]) > par.limits[1] || Math.abs(v[3]) > par.limits[2]) return 1e3;
+    const H = view(v), r = syms.map((s) => seen(H, s, par.diamondFill)), l = r.map((x) => Math.log(x.l)), w = r.map((x) => Math.log(x.w)), ml = median(l), mw = median(w);
     const rob = (x: number, s: number) => { const z = (x / s) ** 2; return z / (1 + z); };
     // turn: against the most common one modulo 90 degrees (cards can lie either way)
-    const t0 = r.map((x) => x.t); let bt = 9e9; for (const t of t0) { let s = 0; for (const u of t0) s += rob(Math.sin(2 * (u - t)) / 2, 0.08); bt = Math.min(bt, s); }
-    let s = 0; for (let i = 0; i < r.length; i++) s += rob(l[i] - ml, 0.08) + rob(w[i] - mw, 0.12) + rob(l[i] - w[i] - Math.log(2.05), 0.15);
-    let pc = 0; for (const [i, j] of pairs) pc += rob(Math.cos(Math.atan2(r[j].c[1] - r[i].c[1], r[j].c[0] - r[i].c[0]) - r[i].t), 0.08);
+    const t0 = r.map((x) => x.t); let bt = 9e9; for (const t of t0) { let s = 0; for (const u of t0) s += rob(Math.sin(2 * (u - t)) / 2, par.spread.turn); bt = Math.min(bt, s); }
+    let s = 0; for (let i = 0; i < r.length; i++) s += rob(l[i] - ml, par.spread.length) + rob(w[i] - mw, par.spread.width) + rob(l[i] - w[i] - Math.log(par.ratio), par.spread.ratio);
+    let pc = 0; for (const [i, j] of pairs) pc += rob(Math.cos(Math.atan2(r[j].c[1] - r[i].c[1], r[j].c[0] - r[i].c[0]) - r[i].t), par.spread.pair);
     return (s + bt + pc) / r.length;
   };
   // search: Nelder-Mead from a few tilts
@@ -99,20 +99,20 @@ export function symbolCards(img: Img, depth: Float32Array): SymbolRead {
     }
     S.sort((a, b) => a.c - b.c); if (S[0].c < best.c) best = S[0];
   }
-  const V = view(best.v), r0 = syms.map((s) => seen(V, s)), k = SL / median(r0.map((x) => x.l)), H: Mat3 = [V[0] * k, V[1] * k, V[2] * k, V[3] * k, V[4] * k, V[5] * k, V[6], V[7], V[8]] as Mat3;
+  const V = view(best.v), r0 = syms.map((s) => seen(V, s, par.diamondFill)), k = SL / median(r0.map((x) => x.l)), H: Mat3 = [V[0] * k, V[1] * k, V[2] * k, V[3] * k, V[4] * k, V[5] * k, V[6], V[7], V[8]] as Mat3;
   // symbols that fit, joined into rows: side by side, 0.9 to 1.6 widths apart across the long axis
-  const S = syms.map((s) => seen(H, s)), wm = median(S.map((x) => x.w)), ok = S.filter((x) => Math.abs(Math.log(x.w / wm)) < 0.4);
+  const S = syms.map((s) => seen(H, s, par.diamondFill)), wm = median(S.map((x) => x.w)), ok = S.filter((x) => Math.abs(Math.log(x.w / wm)) < par.rowWidth);
   const used = new Set<number>(), rows: { c: Pt; t: number }[] = [];
-  const beside = (a: typeof ok[0], b: typeof ok[0]) => { const dx = b.c[0] - a.c[0], dy = b.c[1] - a.c[1], cs = Math.cos(a.t), sn = Math.sin(a.t), al = Math.abs(dx * cs + dy * sn), ac = Math.abs(-dx * sn + dy * cs); return al < 0.25 * SL && ac > 1.0 * wm && ac < 1.65 * wm && Math.abs(Math.sin(a.t - b.t)) < 0.3; };
+  const beside = (a: typeof ok[0], b: typeof ok[0]) => { const dx = b.c[0] - a.c[0], dy = b.c[1] - a.c[1], cs = Math.cos(a.t), sn = Math.sin(a.t), al = Math.abs(dx * cs + dy * sn), ac = Math.abs(-dx * sn + dy * cs); return al < par.rowShift * SL && ac > par.rowApart[0] * wm && ac < par.rowApart[1] * wm && Math.abs(Math.sin(a.t - b.t)) < par.rowTurn; };
   ok.forEach((_, i) => {
     if (used.has(i)) return; const g = [i]; used.add(i);
     for (let j = 0; j < g.length; j++) ok.forEach((b, n) => { if (!used.has(n) && beside(ok[g[j]], b)) { used.add(n); g.push(n); } });
-    if (g.length > 3) return;
+    if (g.length > par.perCard) return;
     let x = 0, y = 0, c2 = 0, s2 = 0; for (const n of g) { x += ok[n].c[0] / g.length; y += ok[n].c[1] / g.length; c2 += Math.cos(2 * ok[n].t); s2 += Math.sin(2 * ok[n].t); }
     rows.push({ c: [x, y], t: Math.atan2(s2, c2) / 2 });
   });
   // the camera sees the plane from one side: the inverse maps cards back to the photo
   const photo = box(W, Hh), back = homography(mapAll(H, photo), photo);
   const size = (S0: number, L0: number) => rows.map(({ c, t }) => { const cs = Math.cos(t), sn = Math.sin(t); return ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as Pt[]).map(([u, v]) => { const a = (u * S0) / 2, b = (v * L0) / 2; return apply(back, c[0] + a * cs - b * sn, c[1] + a * sn + b * cs); }); });
-  return { cards: size(...CARD), size, H, rows: rows.length };
+  return { cards: size(...card.plane), size, H, rows: rows.length };
 }
